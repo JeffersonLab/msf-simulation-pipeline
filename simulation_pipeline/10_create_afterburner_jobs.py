@@ -7,6 +7,7 @@ Generate afterburner (abconv) jobs. Reads the 'afterburner' dataset cards
 input *.hepmc, applying the per-energy IP6 preset flag.
 """
 
+import hashlib
 import os
 import sys
 import textwrap
@@ -16,6 +17,7 @@ from simulation_pipeline.job_creator import log_guard_kwargs, JobCreator, exensi
 from simulation_pipeline.datasets import run_card_pipeline
 
 STAGE = "afterburner"
+SEED_PER_FILE = False      # set from afterburner.seed_per_file in build()
 
 
 def create_container_script_template():
@@ -32,7 +34,7 @@ def create_container_script_template():
     echo "    {input_file}"
     echo "  Resulting files:"
     echo "    {output_file}.*"
-    /usr/bin/time -v abconv {afterburn_preset_flag} {input_file} --output {output_file} 2>&1
+    /usr/bin/time -v abconv {afterburn_preset_flag} {afterburn_seed_flag} {input_file} --output {output_file} 2>&1
 
     echo ""
     echo "=========================================================================="
@@ -55,10 +57,20 @@ def update_params(params):
         flag = "--preset=ip6_ep_130x10"
     if "9x275" in params['input_file']:
         flag = "--preset=ip6_hidiv_275x9"
-    return {**params, 'afterburn_preset_flag': flag}
+    # abconv before the seed option (0.2.1 and older) seeds every run with 1:
+    # event i of every file gets the same beams and vertex. With
+    # `afterburner.seed_per_file: true` each file gets its own seed, derived
+    # from the file name so a rerun reproduces the same events.
+    seed_flag = ""
+    if SEED_PER_FILE:
+        name_hash = hashlib.md5(os.path.basename(params['input_file']).encode()).hexdigest()[:8]
+        seed_flag = f"--seed {int(name_hash, 16) % (2**31 - 1) + 1}"
+    return {**params, 'afterburn_preset_flag': flag, 'afterburn_seed_flag': seed_flag}
 
 
 def build(config, card, config_path):
+    global SEED_PER_FILE
+    SEED_PER_FILE = bool(config[STAGE].get("seed_per_file", False))
     output_dir = card.get("output") or str(config[STAGE].output)
     runner = JobCreator(
         input_files=list(card["files"]),

@@ -28,9 +28,21 @@ Config block:
       pattern: "*.edm4hep.root"
       output:  "${base_dir}/dd4hep-tfb/${energy}/${slug}"
       pools:   "${npsim_bgsource.output}"      # <pools>/<source name>/*.edm4hep.root
-      frame_ns: 2000                           # timeframe length
-      signal_time_ns: null                     # pin the signal at this time; needs the
-                                               # fixed_time_offset patch (tfb_binary). null = random
+      frame_ns: 2000                           # timeframe length, or:
+      frame_crossings: 20                      # length in crossings (x bunch_crossing_period_ns)
+      signal_crossing: 1                       # pin the signal to this crossing of the frame
+                                               # (`fixed_crossing`, TimeframeBuilder branch
+                                               # fixed-time-offset-bunch-pattern). null = random
+      signal_time_ns: null                     # older patched 0.9.2 builds only: pin the signal
+                                               # at a time (`fixed_time_offset`)
+      bunch_pattern:                           # passed through when present (PR #106 and later)
+        crossings_per_rev: 1260
+        abort_gap: 100
+        filled_crossings: 1
+        global_phase: 0.5
+      background_use_bunch_crossing: false     # default = bunch_crossing. With the bunch-pattern
+                                               # builds a beam-attached source needs attach_to_beam
+                                               # only; upstream #106 adds the phase twice with both
       frames_per_job: 500
       jobs_per_file: 1                         # per stage-20 output file; datasets.<slug>.tfb_jobs_per_file overrides
       background_only_jobs: 80                 # datasets.<slug>.background_only_jobs overrides
@@ -119,7 +131,7 @@ def source_names(config):
 def background_sources(entries, names, pools_dir, job_index, frames, frame_ns, stage_cfg):
     """TimeframeBuilder source blocks for the cocktail, with per-job skips."""
     attach = bool(stage_cfg.get("attach_to_beam", True))
-    bunch = bool(stage_cfg.get("bunch_crossing", True))
+    bunch = bool(stage_cfg.get("background_use_bunch_crossing", stage_cfg.get("bunch_crossing", True)))
     sources = []
     for e in entries:
         status = int(e["status"])
@@ -196,14 +208,21 @@ def build(config, card, config_path):
         return None
     stage_cfg = config[STAGE]
     frames = int(stage_cfg.get("frames_per_job", config.event_count))
-    frame_ns = float(stage_cfg.get("frame_ns", 2000.0))
-    # Pinning the signal needs TimeframeBuilder with the per-source
-    # `fixed_time_offset` option (not in 0.9.2 as shipped; see tfb_binary).
+    bunch_period = float(stage_cfg.get("bunch_crossing_period_ns", 10.15))
+    # `frame_crossings` gives the length in crossings; the small margin keeps
+    # floor(duration / period) at that number despite float rounding.
+    frame_crossings = stage_cfg.get("frame_crossings")
+    frame_ns = (round(int(frame_crossings) * bunch_period + 0.001, 3) if frame_crossings is not None
+                else float(stage_cfg.get("frame_ns", 2000.0)))
+    # Pinning the signal: `signal_crossing` -> per-source `fixed_crossing`
+    # (branch fixed-time-offset-bunch-pattern); `signal_time_ns` ->
+    # `fixed_time_offset` of the older patched 0.9.2 build.
+    signal_crossing = stage_cfg.get("signal_crossing")
     signal_time_ns = stage_cfg.get("signal_time_ns")
+    bunch_pattern = dict(stage_cfg.get("bunch_pattern") or {})
     tfb_binary = str(stage_cfg.get("tfb_binary", "timeframe_builder"))
     pools_dir = str(stage_cfg.pools)
     names = source_names(config)
-    bunch_period = float(stage_cfg.get("bunch_crossing_period_ns", 10.15))
     output_dir = card.get("output") or str(stage_cfg.output)
     ds = (config.get("datasets") or {}).get(slug, {}) or {}
     # Signal files here are stage-20 output, already chunked to `event_count`
@@ -256,7 +275,9 @@ def build(config, card, config_path):
                 "keep_weight": True,
                 "repeat_on_eof": False,
             }
-            if signal_time_ns is not None:
+            if signal_crossing is not None:
+                signal["fixed_crossing"] = int(signal_crossing)
+            elif signal_time_ns is not None:
                 signal["fixed_time_offset"] = float(signal_time_ns)
             sources.append(signal)
         sources += background_sources(entries, names, pools_dir, pool_offset_jobs + job_index,
@@ -272,6 +293,7 @@ def build(config, card, config_path):
             "bunch_crossing_period": bunch_period,
             "random_seed": seed,
             "introduce_offsets": True,
+            **bunch_pattern,
             "sources": sources,
         }
         tfb_yaml = os.path.join(jobs_dir, name + ".tfb.yaml")
@@ -280,7 +302,8 @@ def build(config, card, config_path):
             yaml.safe_dump(tfb_cfg, fh, sort_keys=False)
         signal_desc = "none (background-only)" if is_empty_input(path) else (
             f"{path} skip {(chunk or 0) * frames}, 1 per frame"
-            + (f" at t = {float(signal_time_ns):g} ns" if signal_time_ns is not None else ""))
+            + (f" in crossing {int(signal_crossing)}" if signal_crossing is not None else
+               f" at t = {float(signal_time_ns):g} ns" if signal_time_ns is not None else ""))
         return {
             **params,
             "input_file": path,

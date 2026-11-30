@@ -44,7 +44,7 @@ import sys
 import textwrap
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from simulation_pipeline.job_creator import log_guard_kwargs, npsim_print_level, JobCreator, write_top_master_scripts
+from simulation_pipeline.job_creator import detector_config, log_guard_kwargs, npsim_print_level, JobCreator, write_top_master_scripts
 from simulation_pipeline.datasets import load_config, load_config_for_energy
 
 STAGE = "npsim_bgsource"
@@ -139,7 +139,7 @@ def create_container_script_template():
     # start (the default handler drops particles created far from the IP).
     /usr/bin/time -v npsim \\
         --part.userParticleHandler="" \\
-        --compactFile=$DETECTOR_PATH/epic_craterlake_{beam_config}.xml \\
+        --compactFile=$DETECTOR_PATH/{detector_config}_{beam_config}.xml \\
         --runType batch \\
         --hepmc3.useHepMC3 true \\
         --random.seed {seed} \\
@@ -178,6 +178,11 @@ def build_source(config, energy, entry, source_cfg, pool_sizes, strip_xrootd):
 
     n_chunks = math.ceil(pool_events / events_per_job)
     path = to_local_path(str(entry["file"]), strip_xrootd)
+    # `background_input_prefix_replace: [old, new]` moves the inputs to another
+    # mount (the farm dropped /volatile/eic/EPIC/EVGEN on 2026-11-18; /cache has them).
+    prefix_replace = config.get("background_input_prefix_replace")
+    if prefix_replace and path.startswith(str(prefix_replace[0])):
+        path = str(prefix_replace[1]) + path[len(str(prefix_replace[0])):]
     tokens = [job_token(path, c, r) for r in range(replicas) for c in range(n_chunks)]
 
     per_frame = float(entry["freq"]) * 2000 * 1e-6
@@ -221,6 +226,7 @@ def build_source(config, energy, entry, source_cfg, pool_sizes, strip_xrootd):
         **log_guard_kwargs(config),
     )
     runner.config['npsim_print_level'] = npsim_print_level(config, STAGE)
+    runner.config['detector_config'] = detector_config(config)
     runner.basename_func = job_basename
     runner.container_script_template = create_container_script_template()
     runner.container_script_params_updater = update_params

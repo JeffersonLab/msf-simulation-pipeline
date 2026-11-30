@@ -1037,3 +1037,14 @@ def chunk_output_func(extensions, to_ext):
     def func(token, output_dir):
         return os.path.join(output_dir, base(token) + to_ext)
     return func
+
+
+def detector_config(config):
+    """Compact-file prefix for npsim and eicrecon: `$DETECTOR_PATH/<detector_config>_<beams>.xml`.
+
+    Read from the top-level `detector_config` key, default `epic_craterlake`.
+    Simulation and reconstruction of one campaign must use the same value,
+    e.g. `epic_craterlake_no_zdc_lyso` (the detector without the ZDC LYSO
+    crystal calorimeter; per-beam files exist in eicdev/eic-full images only).
+    """
+    return str(config.get("detector_config", "epic_craterlake"))

@@ -12,7 +12,7 @@ import sys
 import textwrap
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from simulation_pipeline.job_creator import log_guard_kwargs, JobCreator, exension_replacer
+from simulation_pipeline.job_creator import detector_config, log_guard_kwargs, JobCreator, exension_replacer
 from simulation_pipeline.datasets import run_card_pipeline
 
 STAGE = "eicrecon"
@@ -37,7 +37,7 @@ def create_container_script_template():
         source /opt/detector/epic-main/bin/thisepic.sh
     fi
     cd $(dirname {output_file})/..
-    /usr/bin/time -v eicrecon -Pdd4hep:xml_files=$DETECTOR_PATH/epic_craterlake_{beam_config}.xml  -Ppodio:output_file={output_file}  {eicrecon_flags}  {input_file} 2>&1
+    /usr/bin/time -v eicrecon -Pdd4hep:xml_files=$DETECTOR_PATH/{detector_config}_{beam_config}.xml  -Ppodio:output_file={output_file}  {eicrecon_flags}  {input_file} 2>&1
 
     echo ""
     echo "=========================================================================="
@@ -72,6 +72,7 @@ def build(config, card, config_path):
         farm_out_dir=config.get("farm_out_dir"),
         **log_guard_kwargs(config),
     )
+    runner.config['detector_config'] = detector_config(config)
     runner.container_script_template = (
         create_container_script_template().replace("{eicrecon_flags}", flags))
     runner.run()
