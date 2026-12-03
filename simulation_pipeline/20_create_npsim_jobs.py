@@ -4,7 +4,13 @@
 
 Generate npsim (dd4hep) jobs. Reads the 'npsim' dataset cards
 (`generate_datasets npsim -c <config>`) and runs npsim on each afterburned
-*.hepmc3.tree.root with the standard EIC tracking-volume particle handler.
+*.hepmc3.tree.root with the EIC particle handler Geant4TVEicParticleHandler
+(npsim's own default, from libNPDetPlugins). It keeps the far-forward and
+far-backward particles and the particles with calorimeter hits.
+
+Never use the stock DD4hep Geant4TVUserParticleHandler: it drops every particle
+created outside the tracking volume, so Lambda decays in the far-forward region
+and their n, pi0, gamma, p, pi- are lost from MCParticles.
 """
 
 import os
@@ -39,7 +45,7 @@ def create_container_script_template():
     if [ -f "/opt/detector/epic-main/bin/thisepic.sh" ]; then
         source /opt/detector/epic-main/bin/thisepic.sh
     fi
-    /usr/bin/time -v npsim --part.userParticleHandler="Geant4TVUserParticleHandler" --compactFile=$DETECTOR_PATH/{detector_config}_{beam_config}.xml --runType run --hepmc3.useHepMC3 true --inputFiles {input_file} --skipNEvents {skip_events} --outputFile {output_file} --printLevel {npsim_print_level} --numberOfEvents {events} 2>&1
+    /usr/bin/time -v npsim --part.userParticleHandler="Geant4TVEicParticleHandler" --compactFile=$DETECTOR_PATH/{detector_config}_{beam_config}.xml --runType run --hepmc3.useHepMC3 true --inputFiles {input_file} --skipNEvents {skip_events} --outputFile {output_file} --printLevel {npsim_print_level} --numberOfEvents {events} 2>&1
 
     echo ""
     echo "=========================================================================="
