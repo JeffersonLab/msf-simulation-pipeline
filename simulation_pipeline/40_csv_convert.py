@@ -256,11 +256,14 @@ def build_eic2ai_script_template(roles, paired=False):
             'echo "  Paired: {paired_file}"\n'
             'echo "  eic2ai: {eic2ai_bin}"')
     body = [
-        '# Roles whose final <stem>.<role>.csv.zip is missing or empty are regenerated.',
+        '# Roles whose final <stem>.<role>.csv.zip is missing, empty or older than the input file are',
+        '# regenerated. The age check matters when the input is produced again (2026-12: a smoke-run',
+        '# CSV survived the production rerun of its reconstruction file and described other events).',
         'missing=""',
     ]
     for role in roles:
-        body.append(f'if [ -s "{{out_{role}}}.zip" ]; then echo "[SKIP] {role} (zip exists)"; '
+        body.append(f'if [ -s "{{out_{role}}}.zip" ] && [ ! "{{out_{role}}}.zip" -ot "{{input_file}}" ]; '
+                    f'then echo "[SKIP] {role} (zip exists, not older than the input)"; '
                     f'else missing="$missing,{role}"; fi')
     body += [
         'missing=${{missing#,}}',
@@ -367,6 +370,7 @@ def build_creator(stage, config, card):
         events=config.event_count,
         container=config.container,
         beam_config=card.get("energy") or card["slug"],
+        job_name=card.get("card_id") or "",
         slurm_files_per_job=int(config.get("slurm_files_per_job", 20)),
         # a csv stage may set its own throttle: conversion reads and writes many files on /work
         slurm_array_throttle=int(scfg.get("slurm_array_throttle", config.get("slurm_array_throttle", 0))),
@@ -400,9 +404,9 @@ def main():
     creators = []
     for card in cards:
         energy = card.get("energy")
-        cfg = load_config_for_card(args.config, energy=energy, slug=card.get("slug"))
+        cfg = load_config_for_card(args.config, energy=energy, slug=card.get("slug"), card=card)
         print("\n" + "=" * 60)
-        print(f"CARD: {card['slug']}  ({card.get('n_files', len(card['files']))} files)")
+        print(f"CARD: {card.get('card_id') or card['slug']}  ({card.get('n_files', len(card['files']))} files)")
         creators.append(build_creator(args.stage, cfg, card))
 
     write_top_master_scripts([c for c in creators if c is not None])

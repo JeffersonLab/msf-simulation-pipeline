@@ -5,6 +5,12 @@
 Generate eicrecon jobs. Reads the 'eicrecon' dataset cards
 (`generate_datasets eicrecon -c <config>`) and runs eicrecon on each dd4hep
 *.edm4hep.root, producing *.edm4eic.root.
+
+The config block name is the optional first argument (default `eicrecon`), so
+one config can reconstruct several inputs, each with its own memory and
+flags (the signal alone, 200 ns frames, 2 us frames):
+
+    python simulation_pipeline/30_create_eicrecon_jobs.py eicrecon_tfb2us -c cfg
 """
 
 import os
@@ -13,9 +19,9 @@ import textwrap
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from simulation_pipeline.job_creator import detector_config, log_guard_kwargs, JobCreator, exension_replacer
-from simulation_pipeline.datasets import run_card_pipeline
+from simulation_pipeline.datasets import run_card_pipeline, card_geometry, card_job_name
 
-STAGE = "eicrecon"
+STAGE = "eicrecon"       # config block; replaced by the optional first CLI argument
 
 
 def create_container_script_template():
@@ -61,7 +67,8 @@ def build(config, card, config_path):
         bind_dirs=config.bind_dirs,
         events=config.event_count,
         container=config['container'],
-        beam_config=card.get("energy") or card["slug"],
+        beam_config=card_geometry(card),
+        job_name=card_job_name(card),
         # memory: datasets.<slug>.slurm_mem_per_cpu, else the stage block, else
         # the campaign default (2 us frames with ~70k MCParticles need far more
         # than events do; measured OOM at 10 GB on some 9x275 frames)
@@ -80,4 +87,10 @@ def build(config, card, config_path):
 
 
 if __name__ == "__main__":
-    run_card_pipeline(STAGE, build, description="Generate eicrecon jobs.")
+    # Optional first argument = config block name (eicrecon_tfb200ns, ...);
+    # the remaining arguments are the standard -c/--datasets of every stage.
+    if len(sys.argv) > 1 and not sys.argv[1].startswith("-"):
+        STAGE = sys.argv.pop(1)
+    run_card_pipeline(STAGE, build,
+                      description="Generate eicrecon jobs for the config block named by "
+                                  "the first argument (default eicrecon).")

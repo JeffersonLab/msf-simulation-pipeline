@@ -109,6 +109,7 @@ class JobCreator:
                  bind_dirs: List[str],
                  events: int = 5000,
                  beam_config: str = "",
+                 job_name: str = "",              # SLURM job name and dataset label; default = beam_config
                  container: str = '/cvmfs/singularity.opensciencegrid.org/eicweb/eic_xl:nightly',
                  slurm_time: str = '24:00:00',
                  slurm_cpus_per_task: int = 1,
@@ -193,6 +194,10 @@ class JobCreator:
         self.config['log_max_mb'] = float(log_max_mb or 0)
         self.config['farm_out_budget_gb'] = float(farm_out_budget_gb or 0)
         self.config['beam_config'] = beam_config
+        # beam_config is the suffix of the detector compact file; job_name is
+        # what SLURM and the submit scripts show. They differ for sample cards
+        # (several datasets share one beam energy).
+        self.config['job_name'] = job_name or beam_config
 
         # Store output filename function
         self.output_file_name_func = output_file_name_func
@@ -516,7 +521,7 @@ class JobCreator:
             slurm_mem_per_cpu=self.config['slurm_mem_per_cpu'],
             tmp_disk_line=("\n#SBATCH --gres=disk:" + self.config['slurm_tmp_disk'])
                           if self.config['slurm_tmp_disk'] else "",
-            job_name=self.config['beam_config'] or 'jobs',
+            job_name=self.config['job_name'] or 'jobs',
             logs_dir=self.config['logs_dir'],
             output_dir=self.config['output_dir'],
             log_max_bytes=int(self.config['log_max_mb'] * 1024 * 1024),
@@ -600,7 +605,7 @@ class JobCreator:
         # possibly-partial chunk is covered.
         n_tasks = (n_files + files_per_job - 1) // files_per_job
         chunk = self.config['slurm_array_chunk']
-        dataset = self.config['beam_config'] or os.path.basename(self.config['output_dir'])
+        dataset = self.config['job_name'] or os.path.basename(self.config['output_dir'])
 
         script_lines = [
             "#!/bin/bash",
@@ -760,7 +765,7 @@ class JobCreator:
         print(f"\nGenerated {len(self.config['input_files'])} job sets:")
         print(f"  - Container scripts: {len(self.generated_scripts['container'])}")
         print(f"  - SLURM scripts:     {len(self.generated_scripts['slurm'])}")
-        dataset = self.config['beam_config'] or os.path.basename(self.config['output_dir'])
+        dataset = self.config['job_name'] or os.path.basename(self.config['output_dir'])
         print(f"\nScripts for THIS dataset only ('{dataset}'):")
         print(f"  - Submit (SLURM): {submit_script}")
         print(f"  - Run (local):    {run_script}")

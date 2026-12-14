@@ -59,6 +59,11 @@ per-job `skip` so consecutive jobs read consecutive stretches of each pool
 (0.9.2 wraps `skip` modulo the pool size). The per-source pool file list is
 expanded by TimeframeBuilder from the glob.
 
+Sample cards (`samples.py`) carry `card_id`, `pool_energy` and `options`:
+the cocktail and the pools are those of `pool_energy`, the files are named
+`<card_id>_<NNNN>`, and `options.pool_offset_jobs` (added to the block's
+`pool_offset_jobs`) starts each sample on its own stretch of the pools.
+
 Output: `<slug>_<energy>_<NNNN>.edm4hep.root` with a podio `events` tree
 (MCParticles, SubEventHeaders, Sim*Hit collections), consumed by stage 30.
 """
@@ -73,7 +78,7 @@ import yaml
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from simulation_pipeline.job_creator import log_guard_kwargs, JobCreator, chunk_token, parse_chunk_token
-from simulation_pipeline.datasets import run_card_pipeline
+from simulation_pipeline.datasets import run_card_pipeline, card_options, card_job_name
 
 STAGE = "tfb_frames"      # config block; replaced by the optional first CLI argument
 
@@ -203,11 +208,15 @@ def create_container_script_template():
 def build(config, card, config_path):
     energy = card.get("energy")
     slug = card["slug"]
-    entries = load_cocktail(config, energy)
+    # A sample card names itself (`card_id`) and the beam energy of the pools
+    # mixed into it (`pool_energy`, e.g. 9x130 pools for a 10x130 sample).
+    card_id = card.get("card_id")
+    options = card_options(card)
+    entries = load_cocktail(config, card.get("pool_energy") or energy)
     if entries is None:
         return None
     stage_cfg = config[STAGE]
-    frames = int(stage_cfg.get("frames_per_job", config.event_count))
+    frames = int(options.get("event_count", stage_cfg.get("frames_per_job", config.event_count)))
     bunch_period = float(stage_cfg.get("bunch_crossing_period_ns", 10.15))
     # `frame_crossings` gives the length in crossings; the small margin keeps
     # floor(duration / period) at that number despite float rounding.
@@ -230,14 +239,16 @@ def build(config, card, config_path):
     # is the *generator-file* fan-out of stages 11/20 and is deliberately NOT
     # inherited; `datasets.<slug>.tfb_jobs_per_file` overrides if ever needed.
     jobs_per_file = int(ds.get("tfb_jobs_per_file", stage_cfg.get("jobs_per_file", 1)))
-    pool_offset_jobs = int(ds.get("pool_offset_jobs", 0))
+    pool_offset_jobs = int(stage_cfg.get("pool_offset_jobs", 0)) + int(
+        options.get("pool_offset_jobs", ds.get("pool_offset_jobs", 0)))
 
     files = list(card.get("files") or [])
     if files:
         tokens = [chunk_token(f, j) for f in files for j in range(jobs_per_file)]
         print(f"  {len(files)} signal file(s) x {jobs_per_file} job(s) = {len(tokens)} jobs of {frames} frames")
     else:
-        n_jobs = int(ds.get("background_only_jobs", stage_cfg.get("background_only_jobs", 1)))
+        n_jobs = int(options.get("background_only_jobs",
+                                 ds.get("background_only_jobs", stage_cfg.get("background_only_jobs", 1))))
         tokens = [chunk_token(EMPTY_TOKEN, j) for j in range(n_jobs)]
         print(f"  background-only: {n_jobs} jobs of {frames} frames")
 
@@ -248,7 +259,7 @@ def build(config, card, config_path):
         return files.index(path) * jobs_per_file + (chunk or 0)
 
     def basename(token):
-        return f"{slug}_{energy}_{job_index_of(token):04d}"
+        return f"{card_id or f'{slug}_{energy}'}_{job_index_of(token):04d}"
 
     def output_name(token, out_dir):
         return os.path.join(out_dir, basename(token) + ".edm4hep.root")
@@ -261,7 +272,9 @@ def build(config, card, config_path):
         path, chunk = parse_chunk_token(token)
         job_index = job_index_of(token)
         name = basename(token)
-        seed = derive_seed(f"{energy}/{slug}/{job_index}")
+        # sample cards: the block name is part of the seed, so the 200 ns and
+        # the 2 us frames of one sample do not share a random sequence
+        seed = derive_seed(f"{STAGE}/{card_id}/{job_index}" if card_id else f"{energy}/{slug}/{job_index}")
         sources = []
         if not is_empty_input(path):
             signal = {
@@ -298,7 +311,7 @@ def build(config, card, config_path):
         }
         tfb_yaml = os.path.join(jobs_dir, name + ".tfb.yaml")
         with open(tfb_yaml, "w") as fh:
-            fh.write(f"# {slug} {energy} job {job_index}: {frames} frames of {frame_ns:g} ns\n")
+            fh.write(f"# {card_id or f'{slug} {energy}'} job {job_index}: {frames} frames of {frame_ns:g} ns\n")
             yaml.safe_dump(tfb_cfg, fh, sort_keys=False)
         signal_desc = "none (background-only)" if is_empty_input(path) else (
             f"{path} skip {(chunk or 0) * frames}, 1 per frame"
@@ -325,6 +338,7 @@ def build(config, card, config_path):
         events=frames,
         container=config["container"],
         beam_config=energy or slug,
+        job_name=card_job_name(card),
         slurm_mem_per_cpu=str(stage_cfg.get("slurm_mem_per_cpu", config.get("slurm_mem_per_cpu", "2G"))),
         slurm_array_throttle=int(config.get("slurm_array_throttle", 0)),
         farm_out_dir=config.get("farm_out_dir"),

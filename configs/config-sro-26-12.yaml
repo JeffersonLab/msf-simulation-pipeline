@@ -1,0 +1,893 @@
+# SRO campaign — December 2026 — image eicdev/eic-full:2026-12
+#
+# Self-contained: this one file is the full record of what runs where.
+#
+# One simulated dataset per physics process of the ePIC generator catalogue,
+# for streaming-readout ML: every process alone, in 200 ns frames and in 2 us
+# frames with machine background.
+#
+# Layout, the same under every stage directory:
+#
+#     <stage dir>/<slug>/<system>_<energy>/<cut>/
+#
+#   slug     the process and its generator (dis_nc_py8, demp_klam_dempgen, ...)
+#   system   collision system of the generator sample (ep, en, eD, eAu, eH2)
+#   energy   beam energy of the generator sample; it selects the detector geometry
+#   cut      the generator's own sub-sample (Q2 range, x range, polarisation);
+#            `all` when the generator made one sample
+#
+# Events: 20,000 per (slug, system, energy), divided evenly over its cuts and
+# rounded up to whole 500-event jobs (3 cuts -> 14 jobs each, 21,000 events).
+#
+# Inputs: the official afterburned EVGEN files as they are (no afterburner
+# stage here). Per (slug, system, hadron energy) one sample set: the newest
+# generator version; the 9 GeV-electron sample where one exists, else the
+# 10 GeV one; hiDiv beam optics where a sample exists in hiAcc and hiDiv.
+# Two generator defects end a Geant4 job at the first bad event, and are
+# handled (smoke test 2026-12-04, user decisions Q49 and Q50):
+#   - Text files with NaN momenta: SLIGHT exclusive rho (2.3-2.6 % of the
+#     events) and omega (up to 1.9 %), deuteron DVCS (5 in 20,000). The
+#     `unpack` step writes copies without those events.
+#   - BeAGLE eAu DIS: 0.11 % of the events have an intermediate proton whose
+#     daughters start at another time ("Stable particle with daughters").
+#     These cards add the proton to npsim's reject list: the intermediate
+#     proton is skipped and its daughters are simulated.
+#
+# Background: per-source Geant4 pools (pool jobs keep every particle, no
+# particle handler).
+#   9x100, 9x130, 9x275: the pools of campaign 2026-12
+#     (meson-structure-2026-12/pools; same image, same geometry family;
+#     10 GeV gold-coating recipes).
+#   18x275: built here by stage 23 (`npsim_bgsource`, <base_dir>/pools/18x275)
+#     from the 18 GeV vacuum recipe, the only recipe that exists at 18 GeV.
+# Two approximations:
+#   - a 10 GeV-electron sample is simulated in its own geometry and mixed with
+#     the 9 GeV pools of the same hadron energy (10x100 -> 9x100, ...);
+#   - nuclear beams (eAu, eH2, eD) get the proton-beam-gas pool of that energy.
+#
+# K+ Lambda (msf_klam) is not repeated here: campaign 2026-12 holds 100,000
+# events per energy at 9x100, 9x130 and 9x275 with this image and these pools
+# (/work/eic3/users/romanov/meson-structure-2026-12).
+#
+# Stages (cards for all of them: python -m simulation_pipeline.samples, see
+# scripts/sro_2026_12_make_cards.sh):
+#
+#   npsim_bgsource     18x275 background sources through Geant4 -> pools/18x275/
+#   npsim              each process alone through Geant4       -> dd4hep/
+#   tfb_200ns          20-crossing frames, signal in crossing 1 -> dd4hep-tfb200ns/
+#   tfb_2us            2 us frames, signal on a random crossing -> dd4hep-tfb2us/
+#   eicrecon*          on the signal and on both frame flavours -> reco*/
+#   csv_*              eic2ai CSV                               -> csv-*/
+
+base_dir: "/work/eic3/users/romanov/sro-2026-12"
+evgen_dir: "/cache/eic/EPIC/EVGEN"
+pools_2026_12: "/work/eic3/users/romanov/meson-structure-2026-12/pools"
+evgen_unpacked: "${base_dir}/evgen-unpacked"          # cleaned plain-text copies of text generator files
+
+container: "/work/eic3/users/romanov/eicdev-eic-full-2026-12.sif"
+bind_dirs:
+  - "${base_dir}"
+  - "${evgen_dir}"
+  - "${pools_2026_12}"
+  - "/scratch"                                        # node-local staging of the csv stages
+
+# $DETECTOR_PATH/<detector_config>_<geometry>.xml for npsim and eicrecon: the
+# detector of the 2026-12 pools (no ZDC LYSO crystal calorimeter).
+detector_config: "epic_craterlake_no_zdc_lyso"
+
+# Events per job: npsim and both frame stages (one signal file -> one frame job).
+event_count: 500
+
+farm_out_dir: "/farm_out/romanov"                     # SLURM logs (never /work)
+slurm_mem_per_cpu: "2G"
+slurm_array_throttle: 16                              # per array; one array per card
+npsim_print_level: "WARNING"
+slurm_log_max_mb: 10
+farm_out_budget_gb: 20
+
+datasets_dir: "${base_dir}/datasets"
+slurm_files_per_job: 1
+
+# One card's directory under every stage directory.
+sample_dir: "${slug}/${system}_${energy}/${cut}"
+
+# ---- background (stages 23 and 13) ----------------------------------------------
+# Keyed by the POOL energy. 9 GeV pools: the 10 GeV x N gold-coating 10 um +
+# hadron-gas recipes, as in campaign 2026-12. 18x275: the vacuum + hadron-gas
+# recipe (no gold-coating recipe exists at 18 GeV).
+background_configs:
+  "9x100": "synrad_egasbrems_egascoulomb_egastouschek_hgas_10GeVx100GeV_GoldCoating_10um_10000Ahr_machineruntime_50s.json"
+  "9x130": "synrad_egasbrems_egascoulomb_egastouschek_hgas_10GeVx130GeV_GoldCoating_10um_10000Ahr_machineruntime_50s.json"
+  "9x275": "synrad_egasbrems_egascoulomb_egastouschek_hgas_10GeVx275GeV_GoldCoating_10um_10000Ahr_machineruntime_50s.json"
+  "18x275": "synrad_egasbrems_egascoulomb_egastouschek_hgas_18GeVx275GeV_vacuum_10000Ahr_machineruntime_50s.json"
+
+# Where the pools of each pool energy are.
+pool_dirs:
+  "9x100": "${pools_2026_12}/9x100"
+  "9x130": "${pools_2026_12}/9x130"
+  "9x275": "${pools_2026_12}/9x275"
+  "18x275": "${base_dir}/pools/18x275"
+
+# The recipes name their inputs by xrootd URL under /volatile; the farm has them on /cache.
+strip_xrootd_prefix: true
+background_input_prefix_replace: ["/volatile/eic/EPIC/EVGEN", "/cache/eic/EPIC/EVGEN"]
+
+# Events in each 18x275 background input file (counted 2026-12-04), by cocktail status.
+background_pool_events:
+  "18x275": {2000: 2389244, 3000: 30000000, 4000: 43126, 5000: 27630, 6000: 10000000}
+
+# The 18x275 pools (23_create_npsim_bgsource_jobs.py). Sized as in 2026-12 to
+# about 100,000 frames of 2 us for the beam-gas sources; rates per 2 us frame
+# at 18x275: SynRad 6,648 photons, e-gas 0.634, Coulomb 0.0017, Touschek 0.0011,
+# p-gas 0.045. SynRad: the whole file twice = 719 frames of 2 us.
+# The source names are also the pool directory names of every pool energy.
+npsim_bgsource:
+  energies: ["18x275"]
+  output:  "${base_dir}/pools/${energy}"            # + /<name>/<stem>.c<NNNN>.r<R>.edm4hep.root
+  slurm_mem_per_cpu: "4G"
+  sources:
+    2000: {name: synrad,   pool_events: all,   events_per_job: 50000, replicas: 2}
+    3000: {name: egas,     pool_events: 64000, events_per_job: 8000}
+    4000: {name: coulomb,  pool_events: 200,   events_per_job: 200}
+    5000: {name: touschek, pool_events: 150,   events_per_job: 150}
+    6000: {name: pgas,     pool_events: 5000,  events_per_job: 1000}
+
+# ---- stages ---------------------------------------------------------------------
+
+samples_input_stage: npsim
+
+npsim:                                              # 20_create_npsim_jobs.py
+  output:  "${base_dir}/dd4hep/${sample_dir}"
+  slurm_mem_per_cpu: "4G"                           # 2.6-2.8 GB RSS in the smoke test (BeAGLE eAu: 7 GB, set per sample)
+  particle_handler: "Geant4TVUserParticleHandler"   # the handler of the 2026-12 pools; never change mid-campaign
+
+# Fill pattern of the electron ring, by pool energy: 1260 crossings per
+# revolution, the last 100 empty (abort gap). 5-10 GeV electrons: every crossing
+# outside the gap filled (1160 bunches). 18 GeV: every fourth one (290 bunches).
+# A pinned signal crossing is always a filled one: the frame builder lines the
+# pattern up with it (18 GeV, signal in crossing 1: filled crossings 1, 5, 9, 13, 17).
+bunch_patterns:
+  "9x100": &bunch_pattern_10gev {crossings_per_rev: 1260, abort_gap: 100, filled_crossings: 1, global_phase: 0.5}
+  "9x130": *bunch_pattern_10gev
+  "9x275": *bunch_pattern_10gev
+  "18x275": {crossings_per_rev: 1260, abort_gap: 100, filled_crossings: 4, global_phase: 0.5}
+
+tfb_200ns:                                          # 13_create_timeframe_builder_jobs.py tfb_200ns
+  input:   "${npsim.output}"
+  pattern: "*.edm4hep.root"
+  output:  "${base_dir}/dd4hep-tfb200ns/${sample_dir}"
+  pools:   "${pool_dirs.${pool_energy}}"
+  frame_crossings: 20                               # 203 ns; signal at (1 + 0.5) x 10.152 = 15.228 ns
+  signal_crossing: 1
+  frames_per_job: 500
+  jobs_per_file: 1
+  bunch_crossing: true
+  background_use_bunch_crossing: false
+  bunch_crossing_period_ns: 10.152
+  bunch_pattern: "${bunch_patterns.${pool_energy}}"
+  attach_to_beam: true
+  tfb_binary: "timeframe_builder"
+  slurm_mem_per_cpu: "3G"
+
+tfb_2us:                                            # 13_create_timeframe_builder_jobs.py tfb_2us
+  input:   "${npsim.output}"
+  pattern: "*.edm4hep.root"
+  output:  "${base_dir}/dd4hep-tfb2us/${sample_dir}"
+  pools:   "${pool_dirs.${pool_energy}}"
+  frame_ns: 2000                                    # the SVT integration window, 197 crossings
+  signal_crossing: null                             # a random filled crossing
+  frames_per_job: 500
+  jobs_per_file: 1
+  bunch_crossing: true
+  background_use_bunch_crossing: false
+  bunch_crossing_period_ns: 10.152
+  bunch_pattern: "${bunch_patterns.${pool_energy}}"
+  attach_to_beam: true
+  tfb_binary: "timeframe_builder"
+  slurm_mem_per_cpu: "3G"
+
+# ---- reconstruction and CSV -------------------------------------------------------
+# One block per input: 30_create_eicrecon_jobs.py <block> -c <this file>.
+
+eicrecon:                                           # the signal alone
+  input:   "${npsim.output}"
+  pattern: "*.edm4hep.root"
+  output:  "${base_dir}/reco/${sample_dir}"
+  slurm_mem_per_cpu: "5G"
+  flags: ["-Pjana:timeout=0"]                       # 2026-12-06: some 200 ns frames also exceed JANA's worker timeout
+
+eicrecon_tfb200ns:
+  input:   "${tfb_200ns.output}"
+  pattern: "*.edm4hep.root"
+  output:  "${base_dir}/reco-tfb200ns/${sample_dir}"
+  slurm_mem_per_cpu: "8G"
+  flags: ["-Pjana:timeout=0"]                       # 2026-12-06: some 200 ns frames also exceed JANA's worker timeout
+
+eicrecon_tfb2us:
+  input:   "${tfb_2us.output}"
+  pattern: "*.edm4hep.root"
+  output:  "${base_dir}/reco-tfb2us/${sample_dir}"
+  slurm_mem_per_cpu: "12G"                          # the kill limit is twice the request; RSS mean 4-13 GB, 6 % of the jobs above 20 GB at 10G (retried with 16G, 24G)
+  # 2026-12: some 2 us frames exceed JANA's 180 s worker timeout in an ONNX
+  # algorithm; without the limit they finish.
+  flags: ["-Pjana:timeout=0"]
+
+# CSV via eic2ai, the 2026-12 build.
+converter: "eic2ai"
+eic2ai_bin: "/w/eic-scshelf2104/users/romanov/meson-structure-work/simulation-pipeline-2026-12/eic2ai/build-eicdev-2026-12/eic2ai"
+eic2ai_args: ""
+slurm_tmp_disk: "40G"
+staging_headroom_gb: 5
+
+csv_signal:                                         # 40_csv_convert.py csv_signal
+  input:   "${eicrecon.output}"
+  pattern: "*.edm4eic.root"
+  paired:
+    dir:    "${npsim.output}"
+    suffix: ".edm4hep.root"
+  output:  "${base_dir}/csv-reco/${sample_dir}"
+  slurm_mem_per_cpu: "3G"
+  roles: &roles
+    - event_index
+    - mc_particles
+    - mc_dis
+    - trk_hits
+    - cal_hits
+    - calo_clusters
+    - reco_particles
+    - reco_dis
+
+csv_tfb200ns:                                       # 40_csv_convert.py csv_tfb200ns
+  input:   "${eicrecon_tfb200ns.output}"
+  pattern: "*.edm4eic.root"
+  paired:
+    dir:    "${tfb_200ns.output}"
+    suffix: ".edm4hep.root"
+  output:  "${base_dir}/csv-tfb200ns/${sample_dir}"
+  slurm_mem_per_cpu: "3G"
+  roles: *roles
+
+csv_tfb2us:                                         # 40_csv_convert.py csv_tfb2us
+  input:   "${eicrecon_tfb2us.output}"
+  pattern: "*.edm4eic.root"
+  paired:
+    dir:    "${tfb_2us.output}"
+    suffix: ".edm4hep.root"
+  output:  "${base_dir}/csv-tfb2us/${sample_dir}"
+  slurm_mem_per_cpu: "3G"
+  roles:                                            # no mc_particles: 37M rows per 500-frame file
+    - event_index
+    - mc_dis
+    - trk_hits
+    - cal_hits
+    - calo_clusters
+    - reco_particles
+    - reco_dis
+
+# ---- the sample table -----------------------------------------------------------
+# cuts: <cut name>: <directory under evgen_dir>, or {dir, pattern}, or null
+# (no signal). Checked against /cache/eic/EPIC/EVGEN on 2026-12-04.
+
+sample_defaults:
+  events: 20000
+  pattern: "*.hepmc3.tree.root"
+  pool_energy: {"10x100": "9x100", "10x130": "9x130", "10x275": "9x275"}
+
+samples:
+
+  # ======================= pools 9x100 =======================
+
+  - {slug: bkg_empty, system: ep, energy: 9x100, cuts: {all: null}}      # background-only frames
+
+  # -- eAu at 9x100: gold-beam geometry, proton-beam-gas pool
+  # BeAGLE on gold: 7.0 GB peak and 29 s per event in the smoke test: 8G and 250-event jobs
+  # (about 2 h) for all five BeAGLE eAu samples. DIS: 24 of the 21,000 events used hold a
+  # proton or antiproton record that npsim refuses; the proton goes on the reject list (Q50).
+  - slug: dis_beagle
+    system: eAu
+    energy: 9x100
+    geometry: 9x100_Au197
+    events_per_job: 250
+    npsim: {slurm_mem_per_cpu: "8G", reject_pdgs_extra: [2212]}
+    cuts:
+      q2_1to10:      "DIS/BeAGLE1.03.02-3.1/eAu/9x100/q2_1to10"
+      q2_10to100:    "DIS/BeAGLE1.03.02-3.1/eAu/9x100/q2_10to100"
+      q2_100to10000: "DIS/BeAGLE1.03.02-3.1/eAu/9x100/q2_100to10000"
+  - slug: sidis_py6_lhapdf                 # Pythia6 with EPPS16 nuclear parton densities
+    system: eAu
+    energy: 9x100
+    geometry: 9x100_Au197
+    cuts:
+      x_1e-4to1e-3: "SIDIS/pythia6-lhapdf/1.1.0/eAu_EPPS16_noradcor/9x100/x_1e-4to1e-3"
+      x_1e-3to1e-2: "SIDIS/pythia6-lhapdf/1.1.0/eAu_EPPS16_noradcor/9x100/x_1e-3to1e-2"
+      x_1e-2to1e-1: "SIDIS/pythia6-lhapdf/1.1.0/eAu_EPPS16_noradcor/9x100/x_1e-2to1e-1"
+  - slug: sidis_d0_beagle
+    system: eAu
+    energy: 9x100
+    geometry: 9x100_Au197
+    events_per_job: 250
+    npsim: {slurm_mem_per_cpu: "8G"}
+    cuts: {q2_1: "SIDIS/D0_ABCONV/HFsim-BeAGLE/BeAGLE1.03.02-1.0/eAu/9x100/q2_1"}
+  - slug: sidis_ds_beagle
+    system: eAu
+    energy: 9x100
+    geometry: 9x100_Au197
+    events_per_job: 250
+    npsim: {slurm_mem_per_cpu: "8G"}
+    cuts: {q2_1: "SIDIS/Ds_ABCONV/HFsim-BeAGLE/BeAGLE1.03.02-1.0/eAu/9x100/q2_1"}
+  - slug: sidis_lamc_beagle
+    system: eAu
+    energy: 9x100
+    geometry: 9x100_Au197
+    events_per_job: 250
+    npsim: {slurm_mem_per_cpu: "8G"}
+    cuts: {q2_1: "SIDIS/Lc_ABCONV/HFsim-BeAGLE/BeAGLE1.03.02-1.0/eAu/9x100/q2_1"}
+  - slug: diff_phi_sartre                  # coherent phi -> K+ K-
+    system: eAu
+    energy: 9x100
+    geometry: 9x100_Au197
+    cuts: {q2_1to10: "EXCLUSIVE/DIFFRACTIVE_PHI_ABCONV/sartre1.39-1.3/eAu/coherent/bsat/9x100/q2_1to10"}
+  - slug: diff_rho_sartre                  # coherent rho
+    system: eAu
+    energy: 9x100
+    geometry: 9x100_Au197
+    cuts: {q2_1to10: "EXCLUSIVE/DIFFRACTIVE_RHO_ABCONV/sartre1.39-1.4/eAu/coherent/bsat/9x100/q2_1to10"}
+  - slug: diff_phi_beagle
+    system: eAu
+    energy: 9x100
+    geometry: 9x100_Au197
+    events_per_job: 250
+    npsim: {slurm_mem_per_cpu: "8G"}
+    cuts: {q2_1to10000: "EXCLUSIVE/DIFFRACTIVE_PHI_ABCONV/BeAGLE1.03.02-3.1/eAu/9x100/q2_1to10000"}
+
+  # -- 10x100 samples (no 9x100 sample of the process): 10x100 geometry, 9x100 pools
+  - slug: dis_nc_py8                       # the campaign's Q2-threshold samples
+    system: ep
+    energy: 10x100
+    cuts:
+      minq2_1:    "DIS/NC/10x100/minQ2=1"
+      minq2_10:   "DIS/NC/10x100/minQ2=10"
+      minq2_100:  "DIS/NC/10x100/minQ2=100"
+      minq2_1000: "DIS/NC/10x100/minQ2=1000"
+  - slug: dis_cc_py8
+    system: ep
+    energy: 10x100
+    cuts:
+      minq2_100:  "DIS/CC/10x100/minQ2=100"
+      minq2_1000: "DIS/CC/10x100/minQ2=1000"
+  - slug: sidis_py6                        # q2_0to1 = min-bias photoproduction (version 1.0.0)
+    system: ep
+    energy: 10x100
+    cuts:
+      q2_0to1:         "SIDIS/pythia6-eic/1.0.0/10x100/q2_0to1"
+      q2_1to10:        "SIDIS/pythia6-eic/1.2.0/ep_noradcor/10x100/q2_1to10"
+      q2_10to100:      "SIDIS/pythia6-eic/1.2.0/ep_noradcor/10x100/q2_10to100"
+      q2_100to1000:    "SIDIS/pythia6-eic/1.2.0/ep_noradcor/10x100/q2_100to1000"
+      q2_1000to100000: "SIDIS/pythia6-eic/1.2.0/ep_noradcor/10x100/q2_1000to100000"
+  - slug: sidis_py6                        # electron-neutron
+    system: en
+    energy: 10x100
+    cuts:
+      q2_1to10:        "SIDIS/pythia6-eic/1.1.0/en_noradcor/10x100/q2_1to10"
+      q2_10to100:      "SIDIS/pythia6-eic/1.1.0/en_noradcor/10x100/q2_10to100"
+      q2_100to1000:    "SIDIS/pythia6-eic/1.1.0/en_noradcor/10x100/q2_100to1000"
+      q2_1000to100000: "SIDIS/pythia6-eic/1.1.0/en_noradcor/10x100/q2_1000to100000"
+  - slug: sidis_py6ip6                     # the older Q2-binned Pythia6 set, cut in the file name
+    system: ep
+    energy: 10x100
+    cuts:
+      q2_1to10:        {dir: "SIDIS/pythia6/ep_10x100/hepmc_ip6/noradcor", pattern: "ep_noradcor.10x100_q2_1_10_run*.hepmc3.tree.root"}
+      q2_10to100:      {dir: "SIDIS/pythia6/ep_10x100/hepmc_ip6/noradcor", pattern: "ep_noradcor.10x100_q2_10_100_run*.hepmc3.tree.root"}
+      q2_100to1000:    {dir: "SIDIS/pythia6/ep_10x100/hepmc_ip6/noradcor", pattern: "ep_noradcor.10x100_q2_100_1000_run*.hepmc3.tree.root"}
+      q2_1000to100000: {dir: "SIDIS/pythia6/ep_10x100/hepmc_ip6/noradcor", pattern: "ep_noradcor.10x100_q2_1000_100000_run*.hepmc3.tree.root"}
+  - slug: sidis_d0_py8
+    system: ep
+    energy: 10x100
+    cuts:
+      q2_1:   "SIDIS/D0_ABCONV/pythia8.306-1.1/10x100/q2_1/hiDiv"
+      q2_100: "SIDIS/D0_ABCONV/pythia8.306-1.1/10x100/q2_100/hiDiv"
+  - slug: sidis_lamc_py8                   # about 300 events per file: 250-event jobs
+    system: ep
+    energy: 10x100
+    events_per_job: 250
+    cuts: {q2_1to10000: "SIDIS/Lc_ABCONV/HFsim-PYTHIA/pythia8.306-1.2/ep/10x100/q2_1to10000/hiDiv"}
+  - slug: ddis_rapgap
+    system: ep
+    energy: 10x100
+    cuts: {norad: "DDIS/rapgap3.310-1.0/noRad/ep/10x100"}
+  - slug: demp_pip_dempgen
+    system: ep
+    energy: 10x100
+    cuts:
+      q2_3_10:  "EXCLUSIVE/DEMP/DEMPgen-1.2.2/10x100/q2_3_10/pi+"
+      q2_10_20: "EXCLUSIVE/DEMP/DEMPgen-1.2.2/10x100/q2_10_20/pi+"
+      q2_20_35: "EXCLUSIVE/DEMP/DEMPgen-1.2.2/10x100/q2_20_35/pi+"
+  - slug: demp_klam_dempgen
+    system: ep
+    energy: 10x100
+    cuts: {all: "EXCLUSIVE/DEMP/DEMPgen-1.2.0/10x100/K+Lambda"}
+  - slug: demp_ksig0_dempgen
+    system: ep
+    energy: 10x100
+    cuts: {all: "EXCLUSIVE/DEMP/DEMPgen-1.2.0/10x100/K+Sigma0"}
+  - slug: dvcs_legacy                      # the file with vertices (not _novtx)
+    system: ep
+    energy: 10x100
+    cuts: {all: {dir: "EXCLUSIVE/DVCS_ABCONV/10x100", pattern: "DVCS.1.ab.hiDiv.10x100.hepmc3.tree.root"}}
+  - slug: dvcs_epic116                     # DVCS + BH + interference, two beam helicities
+    system: ep
+    energy: 10x100
+    cuts:
+      q2_1_100_minus: {dir: "EXCLUSIVE/DVCS_ABCONV/EpIC_v1.1.6-1.2/10x100/q2_1_100", pattern: "*_minus_abconv_*.hepmc3.tree.root"}
+      q2_1_100_plus:  {dir: "EXCLUSIVE/DVCS_ABCONV/EpIC_v1.1.6-1.2/10x100/q2_1_100", pattern: "*_plus_abconv_*.hepmc3.tree.root"}
+  # DVCS on the deuteron; text HepMC; no deuteron geometry at 10x100. 5 of the first 20,000
+  # events have NaN momenta: the cleaned copy of the `unpack` step is used.
+  - slug: dvcs_epic
+    system: eD
+    energy: 10x100
+    cuts: {all: {dir: "${evgen_unpacked}/EXCLUSIVE/DVCSD_ABCONV/10x100", pattern: "DVCS-eD-ab-hiDiv-10x100.hepmc"}}
+  - slug: dvmp_lager_legacy                # Upsilon by lAger; text HepMC; cut = decay channel
+    system: ep
+    energy: 10x100
+    cuts:
+      electron: {dir: "EXCLUSIVE/DVMP/lAger", pattern: "lager-vmp-25mrad.upsilon-10on100.4pi.disp-ups-87-electron.run00001-lumi1000.hepmc"}
+      muon:     {dir: "EXCLUSIVE/DVMP/lAger", pattern: "lager-vmp-25mrad.upsilon-10on100.4pi.disp-ups-87-muon.run00001-lumi1000.hepmc"}
+  - slug: dvmp_pi0_epic
+    system: ep
+    energy: 10x100
+    cuts: {all: "EXCLUSIVE/DVMP/EpIC1.0.0-1.1"}
+  - slug: tcs_bh_tcsgen                    # cut = beam helicity; the files with vertices
+    system: ep
+    energy: 10x100
+    cuts:
+      hel_minus: {dir: "EXCLUSIVE/TCS_ABCONV/10x100/hel_minus", pattern: "tcs_bh_int_ab_hiAcc_10x100_hel_minus_[0-9].hepmc3.tree.root"}
+      hel_plus:  {dir: "EXCLUSIVE/TCS_ABCONV/10x100/hel_plus",  pattern: "tcs_bh_int_ab_hiAcc_10x100_hel_plus_[0-9].hepmc3.tree.root"}
+  - slug: diff_jpsi_lager
+    system: ep
+    energy: 10x100
+    cuts: {all: "EXCLUSIVE/DIFFRACTIVE_JPSI_ABCONV/lAger3.6.1-1.0/10x100/hiAcc"}
+  # EVGEN has this sample as gzip text only and the image's Geant4 HepMC3 reader is built
+  # without gzip; 2.3-2.6 % of its events have NaN hadron momenta and stop Geant4.
+  # `sro_2026_12_make_cards.sh unpack` writes plain copies without those events.
+  - slug: excl_rho_slight
+    system: ep
+    energy: 10x100
+    cuts: {q2_0to1: {dir: "${evgen_unpacked}/EXCLUSIVE/RHO_ABCONV", pattern: "slight_10x100_Q2of0to1_rho2Pions_ab_hiAcc_*.hepmc"}}
+  - slug: uch_rho_slight
+    system: ep
+    energy: 10x100
+    cuts: {q2_0to10: "EXCLUSIVE/UCHANNEL_RHO/10x100"}
+  - slug: spectro_psi2s                    # text HepMC
+    system: ep
+    energy: 10x100
+    cuts: {all: {dir: "EXCLUSIVE/SPECTROSCOPY_ABCONV", pattern: "psi2s_ab_hiDiv_10_100.hepmc"}}
+  - slug: spectro_x
+    system: ep
+    energy: 10x100
+    cuts: {all: {dir: "EXCLUSIVE/SPECTROSCOPY_ABCONV", pattern: "x_ab_hiDiv_10_100.hepmc"}}
+  - slug: spectro_y
+    system: ep
+    energy: 10x100
+    cuts: {all: {dir: "EXCLUSIVE/SPECTROSCOPY_ABCONV", pattern: "y_ab_hiDiv_10_100.hepmc"}}
+
+  # ======================= pools 9x130 =======================
+
+  - {slug: bkg_empty, system: ep, energy: 9x130, cuts: {all: null}}
+
+  - slug: dis_nc_py8                       # Q2 ranges
+    system: ep
+    energy: 9x130
+    cuts:
+      q2_1to10:      "DIS/pythia8.316-1.0/NC/noRad/ep/9x130/q2_1to10"
+      q2_10to100:    "DIS/pythia8.316-1.0/NC/noRad/ep/9x130/q2_10to100"
+      q2_100to1000:  "DIS/pythia8.316-1.0/NC/noRad/ep/9x130/q2_100to1000"
+      q2_1000toINF:  "DIS/pythia8.316-1.0/NC/noRad/ep/9x130/q2_1000toINF"
+  - slug: dis_nc_py6
+    system: ep
+    energy: 10x130
+    cuts:
+      q2_1to10:       "DIS/pythia6.428-1.0/NC/noRad/ep/10x130/q2_1to10"
+      q2_10to100:     "DIS/pythia6.428-1.0/NC/noRad/ep/10x130/q2_10to100"
+      q2_100to1000:   "DIS/pythia6.428-1.0/NC/noRad/ep/10x130/q2_100to1000"
+      q2_1000to10000: "DIS/pythia6.428-1.0/NC/noRad/ep/10x130/q2_1000to10000"
+  - slug: dis_beagle                       # deuteron beam; cut = struck nucleon
+    system: eH2
+    energy: 9x130
+    geometry: 9x130_H2
+    cuts:
+      en_q2_1to1000: "DIS/BeAGLE1.03.02-3.1/eH2/en/9x130/q2_1to1000"
+      ep_q2_1to1000: "DIS/BeAGLE1.03.02-3.1/eH2/ep/9x130/q2_1to1000"
+  - slug: sidis_py6
+    system: ep
+    energy: 9x130
+    cuts:
+      q2_0to1:         "SIDIS/pythia6-eic/1.3.0/ep_noradcor/9x130/q2_0to1"
+      q2_1to10:        "SIDIS/pythia6-eic/1.3.0/ep_noradcor/9x130/q2_1to10"
+      q2_10to100:      "SIDIS/pythia6-eic/1.3.0/ep_noradcor/9x130/q2_10to100"
+      q2_100to1000:    "SIDIS/pythia6-eic/1.3.0/ep_noradcor/9x130/q2_100to1000"
+      q2_1000to100000: "SIDIS/pythia6-eic/1.3.0/ep_noradcor/9x130/q2_1000to100000"
+  - slug: sidis_py6_lhapdf
+    system: ep
+    energy: 9x130
+    cuts:
+      x_1e-4to1e-3: "SIDIS/pythia6-lhapdf/1.1.0/ep_noradcor/9x130/x_1e-4to1e-3"
+      x_1e-3to1e-2: "SIDIS/pythia6-lhapdf/1.1.0/ep_noradcor/9x130/x_1e-3to1e-2"
+      x_1e-2to1e-1: "SIDIS/pythia6-lhapdf/1.1.0/ep_noradcor/9x130/x_1e-2to1e-1"
+  - slug: sidis_d0_py8
+    system: ep
+    energy: 9x130
+    cuts: {q2_1: "SIDIS/D0_ABCONV/HFsim-PYTHIA/pythia8.316-1.0/ep/9x130/q2_1"}
+  - slug: ddis_rapgap
+    system: ep
+    energy: 9x130
+    cuts:
+      norad_q2_5to1e8: "DDIS/rapgap3.310-2.0/noRad/ep/9x130/q2_5to1e8"
+      ewrad_q2_5to1e8: "DDIS/rapgap3.310-2.0/ewRad/ep/9x130/q2_5to1e8"
+  - slug: demp_pip_dempgen
+    system: ep
+    energy: 9x130
+    cuts:
+      q2_3_10:  "EXCLUSIVE/DEMP/DEMPgen-1.2.5/9x130/q2_3_10/pi+"
+      q2_10_20: "EXCLUSIVE/DEMP/DEMPgen-1.2.5/9x130/q2_10_20/pi+"
+      q2_20_35: "EXCLUSIVE/DEMP/DEMPgen-1.2.5/9x130/q2_20_35/pi+"
+  - slug: demp_klam_dempgen
+    system: ep
+    energy: 10x130
+    cuts:
+      q2_3_10:  "EXCLUSIVE/DEMP/DEMPgen-1.2.3/10x130/q2_3_10/K+Lambda"
+      q2_10_20: "EXCLUSIVE/DEMP/DEMPgen-1.2.3/10x130/q2_10_20/K+Lambda"
+      q2_20_35: "EXCLUSIVE/DEMP/DEMPgen-1.2.3/10x130/q2_20_35/K+Lambda"
+  - slug: dvcs_epic118_dvcs                # cut = Q2 range and beam polarisations
+    system: ep
+    energy: 9x130
+    cuts:
+      q2_1_100_emhLm: "EXCLUSIVE/DVCS_ABCONV/EpIC_v1.1.8-1.4/DVCS_ONLY/9x130/q2_1_100/emhLm"
+      q2_1_100_emhTm: "EXCLUSIVE/DVCS_ABCONV/EpIC_v1.1.8-1.4/DVCS_ONLY/9x130/q2_1_100/emhTm"
+  - slug: dvcs_epic118_bh
+    system: ep
+    energy: 9x130
+    cuts:
+      q2_1_100_emhLm: "EXCLUSIVE/DVCS_ABCONV/EpIC_v1.1.8-1.4/BH_ONLY/9x130/q2_1_100/emhLm"
+      q2_1_100_emhTm: "EXCLUSIVE/DVCS_ABCONV/EpIC_v1.1.8-1.4/BH_ONLY/9x130/q2_1_100/emhTm"
+  - slug: dvcs_epic118_int                 # DVCS + BH + interference
+    system: ep
+    energy: 9x130
+    cuts:
+      q2_1_100_emhLm: "EXCLUSIVE/DVCS_ABCONV/EpIC_v1.1.8-1.4/DVCS_BH/9x130/q2_1_100/emhLm"
+      q2_1_100_emhLp: "EXCLUSIVE/DVCS_ABCONV/EpIC_v1.1.8-1.4/DVCS_BH/9x130/q2_1_100/emhLp"
+      q2_1_100_emhTm: "EXCLUSIVE/DVCS_ABCONV/EpIC_v1.1.8-1.4/DVCS_BH/9x130/q2_1_100/emhTm"
+      q2_1_100_emhTp: "EXCLUSIVE/DVCS_ABCONV/EpIC_v1.1.8-1.4/DVCS_BH/9x130/q2_1_100/emhTp"
+      q2_1_100_ephLm: "EXCLUSIVE/DVCS_ABCONV/EpIC_v1.1.8-1.4/DVCS_BH/9x130/q2_1_100/ephLm"
+      q2_1_100_ephLp: "EXCLUSIVE/DVCS_ABCONV/EpIC_v1.1.8-1.4/DVCS_BH/9x130/q2_1_100/ephLp"
+      q2_1_100_ephTm: "EXCLUSIVE/DVCS_ABCONV/EpIC_v1.1.8-1.4/DVCS_BH/9x130/q2_1_100/ephTm"
+      q2_1_100_ephTp: "EXCLUSIVE/DVCS_ABCONV/EpIC_v1.1.8-1.4/DVCS_BH/9x130/q2_1_100/ephTp"
+  - slug: dvcs_epic116
+    system: ep
+    energy: 10x130
+    cuts:
+      q2_1_100_minus: {dir: "EXCLUSIVE/DVCS_ABCONV/EpIC_v1.1.6-1.2/10x130/q2_1_100", pattern: "*_minus_abconv_*.hepmc3.tree.root"}
+      q2_1_100_plus:  {dir: "EXCLUSIVE/DVCS_ABCONV/EpIC_v1.1.6-1.2/10x130/q2_1_100", pattern: "*_plus_abconv_*.hepmc3.tree.root"}
+  - slug: ddvcs_epic                       # double DVCS, electron-pair decay; cut = beam helicity
+    system: ep
+    energy: 10x130
+    cuts:
+      q2_0_10_hminus: "EXCLUSIVE/DDVCS_ABCONV/EpIC1.1.6-1.1/10x130/q2_0_10/edecay/hminus"
+      q2_0_10_hplus:  "EXCLUSIVE/DDVCS_ABCONV/EpIC1.1.6-1.1/10x130/q2_0_10/edecay/hplus"
+  - slug: dvmp_pi0_epic
+    system: ep
+    energy: 9x130
+    cuts: {q2_1_1000: "EXCLUSIVE/DVMP/EpIC1.1.8-1.0/unpolarised/9x130/q2_1_1000"}
+  - slug: dvmp_jpsi_mumu_lager
+    system: ep
+    energy: 9x130
+    cuts: {q2_1to50: "EXCLUSIVE/DVMP/JPsi_MuMu_ABCONV/lAger3.6.1-1.1/9x130/q2_1to50"}
+  - slug: diff_jpsi_lager
+    system: ep
+    energy: 9x130
+    cuts: {all: "EXCLUSIVE/DIFFRACTIVE_JPSI_ABCONV/lAger3.7.0-1.1/9x130/hiAcc"}
+  - slug: photo_upsilon1s_estarlight
+    system: ep
+    energy: 9x130
+    cuts: {q2_0to0p01: "EXCLUSIVE/UPSILON_ABCONV/eSTARlight1.3.0-1.0/Upsilon1S/9x130/q2_0to0.01/hiAcc"}
+  - slug: photo_upsilon2s_estarlight
+    system: ep
+    energy: 9x130
+    cuts: {q2_0to0p01: "EXCLUSIVE/UPSILON_ABCONV/eSTARlight1.3.0-1.0/Upsilon2S/9x130/q2_0to0.01/hiAcc"}
+  - slug: photo_upsilon3s_estarlight
+    system: ep
+    energy: 9x130
+    cuts: {q2_0to0p01: "EXCLUSIVE/UPSILON_ABCONV/eSTARlight1.3.0-1.0/Upsilon3S/9x130/q2_0to0.01/hiAcc"}
+
+  # ======================= pools 9x275 =======================
+
+  - {slug: bkg_empty, system: ep, energy: 9x275, cuts: {all: null}}
+
+  - slug: dis_nc_py8                       # Q2 ranges
+    system: ep
+    energy: 9x275
+    cuts:
+      q2_1to10:      "DIS/pythia8.316-1.0/NC/noRad/ep/9x275/q2_1to10"
+      q2_10to100:    "DIS/pythia8.316-1.0/NC/noRad/ep/9x275/q2_10to100"
+      q2_100to1000:  "DIS/pythia8.316-1.0/NC/noRad/ep/9x275/q2_100to1000"
+      q2_1000toINF:  "DIS/pythia8.316-1.0/NC/noRad/ep/9x275/q2_1000toINF"
+  - slug: dis_nc_py8                       # the campaign's Q2-threshold samples: 10x275 geometry, 9x275 pools
+    system: ep
+    energy: 10x275
+    cuts:
+      minq2_1:    "DIS/NC/10x275/minQ2=1"
+      minq2_10:   "DIS/NC/10x275/minQ2=10"
+      minq2_100:  "DIS/NC/10x275/minQ2=100"
+      minq2_1000: "DIS/NC/10x275/minQ2=1000"
+  - slug: dis_cc_py8
+    system: ep
+    energy: 10x275
+    cuts:
+      minq2_100:  "DIS/CC/10x275/minQ2=100"
+      minq2_1000: "DIS/CC/10x275/minQ2=1000"
+  - slug: dis_cc_djangoh_rad               # radiative CC DIS; cut = proton polarisation and Q2 range
+    system: ep
+    energy: 9x275
+    cuts:
+      pminus_q2_100to1000:  "DIS/DJANGOH4.6.10-4.0/CC/Rad/eMinus-pMinus/9x275/q2_100to1000"
+      pminus_q2_1000to3000: "DIS/DJANGOH4.6.10-4.0/CC/Rad/eMinus-pMinus/9x275/q2_1000to3000"
+      pminus_q2_3000to9000: "DIS/DJANGOH4.6.10-4.0/CC/Rad/eMinus-pMinus/9x275/q2_3000to9000"
+      pplus_q2_100to1000:   "DIS/DJANGOH4.6.10-4.0/CC/Rad/eMinus-pPlus/9x275/q2_100to1000"
+      pplus_q2_1000to3000:  "DIS/DJANGOH4.6.10-4.0/CC/Rad/eMinus-pPlus/9x275/q2_1000to3000"
+      pplus_q2_3000to9000:  "DIS/DJANGOH4.6.10-4.0/CC/Rad/eMinus-pPlus/9x275/q2_3000to9000"
+  - slug: dis_nc_py8_eeemcal               # NC DIS with the backward-calorimeter generator filter
+    system: ep
+    energy: 9x275
+    cuts: {q2_1toINF: "DIS/pythia8.315-1.2/EEEMCal/NC/noRad/ep/9x275/q2_1toINF"}
+  - slug: sidis_py6
+    system: ep
+    energy: 9x275
+    cuts:
+      q2_0to1:         "SIDIS/pythia6-eic/1.3.0/ep_noradcor/9x275/q2_0to1"
+      q2_1to10:        "SIDIS/pythia6-eic/1.3.0/ep_noradcor/9x275/q2_1to10"
+      q2_10to100:      "SIDIS/pythia6-eic/1.3.0/ep_noradcor/9x275/q2_10to100"
+      q2_100to1000:    "SIDIS/pythia6-eic/1.3.0/ep_noradcor/9x275/q2_100to1000"
+      q2_1000to100000: "SIDIS/pythia6-eic/1.3.0/ep_noradcor/9x275/q2_1000to100000"
+  - slug: sidis_d0_py8
+    system: ep
+    energy: 9x275
+    cuts: {q2_1: "SIDIS/D0_ABCONV/HFsim-PYTHIA/pythia8.316-1.0/ep/9x275/q2_1"}
+  - slug: sidis_ds_py8
+    system: ep
+    energy: 9x275
+    cuts: {q2_1: "SIDIS/Ds_ABCONV/HFsim-PYTHIA/pythia8.316-1.1/ep/9x275/q2_1"}
+  - slug: sidis_lamc_py8
+    system: ep
+    energy: 9x275
+    cuts: {q2_1: "SIDIS/Lc_ABCONV/HFsim-PYTHIA/pythia8.316-1.0/ep/9x275/q2_1"}
+  - slug: ddis_rapgap
+    system: ep
+    energy: 9x275
+    cuts:
+      norad_q2_5to1e8: "DDIS/rapgap3.310-2.0/noRad/ep/9x275/q2_5to1e8"
+      ewrad_q2_5to1e8: "DDIS/rapgap3.310-2.0/ewRad/ep/9x275/q2_5to1e8"
+  - slug: demp_pip_dempgen
+    system: ep
+    energy: 9x275
+    cuts:
+      q2_3_10:  "EXCLUSIVE/DEMP/DEMPgen-1.2.5/9x275/q2_3_10/pi+"
+      q2_10_20: "EXCLUSIVE/DEMP/DEMPgen-1.2.5/9x275/q2_10_20/pi+"
+      q2_20_35: "EXCLUSIVE/DEMP/DEMPgen-1.2.5/9x275/q2_20_35/pi+"
+  - slug: dvcs_epic118_dvcs
+    system: ep
+    energy: 9x275
+    cuts:
+      q2_1_100_emhLm: "EXCLUSIVE/DVCS_ABCONV/EpIC_v1.1.8-1.4/DVCS_ONLY/9x275/q2_1_100/emhLm"
+      q2_1_100_emhTm: "EXCLUSIVE/DVCS_ABCONV/EpIC_v1.1.8-1.4/DVCS_ONLY/9x275/q2_1_100/emhTm"
+  - slug: dvcs_epic118_bh
+    system: ep
+    energy: 9x275
+    cuts:
+      q2_1_100_emhLm: "EXCLUSIVE/DVCS_ABCONV/EpIC_v1.1.8-1.4/BH_ONLY/9x275/q2_1_100/emhLm"
+      q2_1_100_emhTm: "EXCLUSIVE/DVCS_ABCONV/EpIC_v1.1.8-1.4/BH_ONLY/9x275/q2_1_100/emhTm"
+  - slug: dvcs_epic118_int
+    system: ep
+    energy: 9x275
+    cuts:
+      q2_1_100_emhLm: "EXCLUSIVE/DVCS_ABCONV/EpIC_v1.1.8-1.4/DVCS_BH/9x275/q2_1_100/emhLm"
+      q2_1_100_emhLp: "EXCLUSIVE/DVCS_ABCONV/EpIC_v1.1.8-1.4/DVCS_BH/9x275/q2_1_100/emhLp"
+      q2_1_100_emhTm: "EXCLUSIVE/DVCS_ABCONV/EpIC_v1.1.8-1.4/DVCS_BH/9x275/q2_1_100/emhTm"
+      q2_1_100_emhTp: "EXCLUSIVE/DVCS_ABCONV/EpIC_v1.1.8-1.4/DVCS_BH/9x275/q2_1_100/emhTp"
+      q2_1_100_ephLm: "EXCLUSIVE/DVCS_ABCONV/EpIC_v1.1.8-1.4/DVCS_BH/9x275/q2_1_100/ephLm"
+      q2_1_100_ephLp: "EXCLUSIVE/DVCS_ABCONV/EpIC_v1.1.8-1.4/DVCS_BH/9x275/q2_1_100/ephLp"
+      q2_1_100_ephTm: "EXCLUSIVE/DVCS_ABCONV/EpIC_v1.1.8-1.4/DVCS_BH/9x275/q2_1_100/ephTm"
+      q2_1_100_ephTp: "EXCLUSIVE/DVCS_ABCONV/EpIC_v1.1.8-1.4/DVCS_BH/9x275/q2_1_100/ephTp"
+  - slug: dvmp_pi0_epic
+    system: ep
+    energy: 9x275
+    cuts: {q2_1_1000: "EXCLUSIVE/DVMP/EpIC1.1.8-1.0/unpolarised/9x275/hiDiv/q2_1_1000"}
+  - slug: dvmp_jpsi_mumu_lager
+    system: ep
+    energy: 9x275
+    cuts: {q2_1to50: "EXCLUSIVE/DVMP/JPsi_MuMu_ABCONV/lAger3.6.1-1.1/9x275/q2_1to50"}
+  - slug: diff_jpsi_lager
+    system: ep
+    energy: 9x275
+    cuts: {all: "EXCLUSIVE/DIFFRACTIVE_JPSI_ABCONV/lAger3.7.0-1.1/9x275/hiAcc"}
+  - slug: photo_upsilon1s_estarlight
+    system: ep
+    energy: 9x275
+    cuts: {q2_0to0p01: "EXCLUSIVE/UPSILON_ABCONV/eSTARlight1.3.0-1.0/Upsilon1S/9x275/q2_0to0.01/hiDiv"}
+  - slug: photo_upsilon2s_estarlight
+    system: ep
+    energy: 9x275
+    cuts: {q2_0to0p01: "EXCLUSIVE/UPSILON_ABCONV/eSTARlight1.3.0-1.0/Upsilon2S/9x275/q2_0to0.01/hiDiv"}
+  - slug: photo_upsilon3s_estarlight
+    system: ep
+    energy: 9x275
+    cuts: {q2_0to0p01: "EXCLUSIVE/UPSILON_ABCONV/eSTARlight1.3.0-1.0/Upsilon3S/9x275/q2_0to0.01/hiDiv"}
+
+  # ======================= pools 18x275 =======================
+  # 18 GeV electrons: own geometry (18x275), own pools (vacuum recipe), every fourth crossing filled.
+  # Left out at 18x275: the Pythia8 NC Q2-threshold set (DIS/NC/18x275/minQ2=*: one set per slug and
+  # energy, the Q2 ranges of pythia8.316 are the newer one), lepton-flavour violation (not in the
+  # process catalogue), the not-afterburned EXCLUSIVE/rho file, nuclear 18 GeV beams.
+
+  - {slug: bkg_empty, system: ep, energy: 18x275, cuts: {all: null}}
+
+  - slug: dis_nc_py8                       # Q2 ranges
+    system: ep
+    energy: 18x275
+    cuts:
+      q2_1to10:      "DIS/pythia8.316-1.0/NC/noRad/ep/18x275/q2_1to10"
+      q2_10to100:    "DIS/pythia8.316-1.0/NC/noRad/ep/18x275/q2_10to100"
+      q2_100to1000:  "DIS/pythia8.316-1.0/NC/noRad/ep/18x275/q2_100to1000"
+      q2_1000toINF:  "DIS/pythia8.316-1.0/NC/noRad/ep/18x275/q2_1000toINF"
+  - slug: dis_nc_djangoh                   # cut = without / with QED radiation and Q2 range
+    system: ep
+    energy: 18x275
+    cuts:
+      norad_q2_1to10:       "DIS/DJANGOH4.6.21-1.0/NC/noRad/ep/18x275/q2_1to10"
+      norad_q2_10to100:     "DIS/DJANGOH4.6.21-1.0/NC/noRad/ep/18x275/q2_10to100"
+      norad_q2_100to1000:   "DIS/DJANGOH4.6.21-1.0/NC/noRad/ep/18x275/q2_100to1000"
+      norad_q2_1000to10000: "DIS/DJANGOH4.6.21-1.0/NC/noRad/ep/18x275/q2_1000to10000"
+      rad_q2_1to10:         "DIS/DJANGOH4.6.21-1.0/NC/Rad/ep/18x275/q2_1to10"
+      rad_q2_10to100:       "DIS/DJANGOH4.6.21-1.0/NC/Rad/ep/18x275/q2_10to100"
+      rad_q2_100to1000:     "DIS/DJANGOH4.6.21-1.0/NC/Rad/ep/18x275/q2_100to1000"
+      rad_q2_1000to10000:   "DIS/DJANGOH4.6.21-1.0/NC/Rad/ep/18x275/q2_1000to10000"
+  - slug: dis_cc_py8
+    system: ep
+    energy: 18x275
+    cuts:
+      minq2_100:  "DIS/CC/18x275/minQ2=100"
+      minq2_1000: "DIS/CC/18x275/minQ2=1000"
+  - slug: dis_cc_djangoh_rad               # radiative CC DIS; cut = proton polarisation and Q2 range
+    system: ep
+    energy: 18x275
+    cuts:
+      pminus_q2_100to1000:     "DIS/DJANGOH4.6.10-4.0/CC/Rad/eMinus-pMinus/18x275/q2_100to1000"
+      pminus_q2_1000to10000:   "DIS/DJANGOH4.6.10-4.0/CC/Rad/eMinus-pMinus/18x275/q2_1000to10000"
+      pminus_q2_10000to100000: "DIS/DJANGOH4.6.10-4.0/CC/Rad/eMinus-pMinus/18x275/q2_10000to100000"
+      pplus_q2_100to1000:      "DIS/DJANGOH4.6.10-4.0/CC/Rad/eMinus-pPlus/18x275/q2_100to1000"
+      pplus_q2_1000to10000:    "DIS/DJANGOH4.6.10-4.0/CC/Rad/eMinus-pPlus/18x275/q2_1000to10000"
+      pplus_q2_10000to100000:  "DIS/DJANGOH4.6.10-4.0/CC/Rad/eMinus-pPlus/18x275/q2_10000to100000"
+  - slug: sidis_py6                        # q2_0to1 = min-bias photoproduction
+    system: ep
+    energy: 18x275
+    cuts:
+      q2_0to1:         "SIDIS/pythia6-eic/1.2.0/ep_noradcor/18x275/q2_0to1"
+      q2_1to10:        "SIDIS/pythia6-eic/1.2.0/ep_noradcor/18x275/q2_1to10"
+      q2_10to100:      "SIDIS/pythia6-eic/1.2.0/ep_noradcor/18x275/q2_10to100"
+      q2_100to1000:    "SIDIS/pythia6-eic/1.2.0/ep_noradcor/18x275/q2_100to1000"
+      q2_1000to100000: "SIDIS/pythia6-eic/1.2.0/ep_noradcor/18x275/q2_1000to100000"
+  - slug: sidis_py6                        # electron-neutron
+    system: en
+    energy: 18x275
+    cuts:
+      q2_1to10:        "SIDIS/pythia6-eic/1.1.0/en_noradcor/18x275/q2_1to10"
+      q2_10to100:      "SIDIS/pythia6-eic/1.1.0/en_noradcor/18x275/q2_10to100"
+      q2_100to1000:    "SIDIS/pythia6-eic/1.1.0/en_noradcor/18x275/q2_100to1000"
+      q2_1000to100000: "SIDIS/pythia6-eic/1.1.0/en_noradcor/18x275/q2_1000to100000"
+  - slug: sidis_py6ip6                     # the older Q2-binned Pythia6 set, cut in the file name
+    system: ep
+    energy: 18x275
+    cuts:
+      q2_0to1:         {dir: "SIDIS/pythia6/ep_18x275/hepmc_ip6/noradcor", pattern: "ep_noradcor.18x275_q2_0_1_run*.hepmc3.tree.root"}
+      q2_1to10:        {dir: "SIDIS/pythia6/ep_18x275/hepmc_ip6/noradcor", pattern: "ep_noradcor.18x275_q2_1_10_run*.hepmc3.tree.root"}
+      q2_10to100:      {dir: "SIDIS/pythia6/ep_18x275/hepmc_ip6/noradcor", pattern: "ep_noradcor.18x275_q2_10_100_run*.hepmc3.tree.root"}
+      q2_100to1000:    {dir: "SIDIS/pythia6/ep_18x275/hepmc_ip6/noradcor", pattern: "ep_noradcor.18x275_q2_100_1000_run*.hepmc3.tree.root"}
+      q2_1000to100000: {dir: "SIDIS/pythia6/ep_18x275/hepmc_ip6/noradcor", pattern: "ep_noradcor.18x275_q2_1000_100000_run*.hepmc3.tree.root"}
+  - slug: sidis_d0_py8
+    system: ep
+    energy: 18x275
+    cuts: {all: "SIDIS/D0_ABCONV/pythia8.306-1.0/18x275/hiDiv"}
+  - slug: sidis_lam_py8                    # SIDIS Lambda
+    system: ep
+    energy: 18x275
+    cuts: {all: "SIDIS/Lambda_ABCONV/pythia8.306-1.0/18x275/hiDiv"}
+  - slug: sidis_dijet_py6                  # photon-gluon fusion dijets
+    system: ep
+    energy: 18x275
+    cuts: {pgf_q2_1to20000: "SIDIS/DIJET_ABCONV/pythia6.428-dijet-v1.0/PGF/noRC/ep/18x275/q2_1to20000"}
+  - slug: demp_pip_dempgen
+    system: ep
+    energy: 18x275
+    cuts:
+      q2_3_10:  "EXCLUSIVE/DEMP/DEMPgen-1.2.2/18x275/q2_3_10/pi+"
+      q2_10_20: "EXCLUSIVE/DEMP/DEMPgen-1.2.2/18x275/q2_10_20/pi+"
+      q2_20_35: "EXCLUSIVE/DEMP/DEMPgen-1.2.2/18x275/q2_20_35/pi+"
+  - slug: demp_klam_dempgen
+    system: ep
+    energy: 18x275
+    cuts: {all: "EXCLUSIVE/DEMP/DEMPgen-1.2.0/18x275/K+Lambda"}
+  - slug: demp_ksig0_dempgen
+    system: ep
+    energy: 18x275
+    cuts: {all: "EXCLUSIVE/DEMP/DEMPgen-1.2.0/18x275/K+Sigma0"}
+  - slug: msf_klam                         # meson structure function K+ Lambda (no earlier campaign at 18x275)
+    system: ep
+    energy: 18x275
+    cuts: {all: "EXCLUSIVE/MESON_SF_ABCONV/eicMesonSFGen-1.0.0/ep/18x275"}
+  - slug: dvcs_legacy                      # the file with vertices (not _novtx)
+    system: ep
+    energy: 18x275
+    cuts: {all: {dir: "EXCLUSIVE/DVCS_ABCONV/18x275", pattern: "DVCS.3.ab.hiDiv.18x275.hepmc3.tree.root"}}
+  - slug: dvcs_epic116                     # DVCS + BH + interference, two beam helicities
+    system: ep
+    energy: 18x275
+    cuts:
+      q2_1_100_minus: {dir: "EXCLUSIVE/DVCS_ABCONV/EpIC_v1.1.6-1.2/18x275/q2_1_100", pattern: "*_minus_abconv_*.hepmc3.tree.root"}
+      q2_1_100_plus:  {dir: "EXCLUSIVE/DVCS_ABCONV/EpIC_v1.1.6-1.2/18x275/q2_1_100", pattern: "*_plus_abconv_*.hepmc3.tree.root"}
+  - slug: ddvcs_epic                       # double DVCS, electron-pair decay; cut = beam helicity
+    system: ep
+    energy: 18x275
+    cuts:
+      q2_0_10_hminus: "EXCLUSIVE/DDVCS_ABCONV/EpIC1.1.6-1.0/18x275/q2_0_10/edecay/hminus"
+      q2_0_10_hplus:  "EXCLUSIVE/DDVCS_ABCONV/EpIC1.1.6-1.0/18x275/q2_0_10/edecay/hplus"
+  - slug: dvmp_pi0_epic
+    system: ep
+    energy: 18x275
+    cuts: {q2_1_1000: "EXCLUSIVE/DVMP/EpIC1.1.6-1.1/unpolarised/18x275/q2_1_1000"}
+  - slug: dvmp_jpsi_mumu_lager
+    system: ep
+    energy: 18x275
+    cuts: {q2_1to50: "EXCLUSIVE/DVMP/JPsi_MuMu_ABCONV/lAger3.6.1-1.0/18x275/q2_1to50"}
+  - slug: dvmp_lager_legacy                # Upsilon by lAger; text HepMC; cut = decay channel
+    system: ep
+    energy: 18x275
+    cuts:
+      electron: {dir: "EXCLUSIVE/DVMP/lAger", pattern: "lager-vmp-25mrad.upsilon-18on275.4pi.disp-ups-87-electron.run00001-lumi1000.hepmc"}
+      muon:     {dir: "EXCLUSIVE/DVMP/lAger", pattern: "lager-vmp-25mrad.upsilon-18on275.4pi.disp-ups-87-muon.run00001-lumi1000.hepmc"}
+  - slug: diff_jpsi_lager
+    system: ep
+    energy: 18x275
+    cuts: {all: "EXCLUSIVE/DIFFRACTIVE_JPSI_ABCONV/lAger3.6.1-1.0/18x275/hiAcc"}
+  - slug: photo_jpsi_estarlight            # coherent J/psi photoproduction; cut = decay channel
+    system: ep
+    energy: 18x275
+    cuts:
+      edecay:  "EXCLUSIVE/PHOTOPRODUCTION_JPSI_ABCONV/coherent_ep/eSTARlight1.3.0-1.0/18x275/q2_nocut/edecay"
+      mudecay: "EXCLUSIVE/PHOTOPRODUCTION_JPSI_ABCONV/coherent_ep/eSTARlight1.3.0-1.0/18x275/q2_nocut/mudecay"
+  - slug: photo_upsilon1s_estarlight       # the older flat-directory files; _NEW = the regenerated set
+    system: ep
+    energy: 18x275
+    cuts: {all: {dir: "EXCLUSIVE/UPSILON_ABCONV", pattern: "upsilon1sphoto_ab_hiDiv_18x275_NEW.hepmc3.tree.root"}}
+  - slug: photo_upsilon2s_estarlight
+    system: ep
+    energy: 18x275
+    cuts: {all: {dir: "EXCLUSIVE/UPSILON_ABCONV", pattern: "upsilon2sphoto_ab_hiDiv_18x275_NEW.hepmc3.tree.root"}}
+  - slug: photo_upsilon3s_estarlight
+    system: ep
+    energy: 18x275
+    cuts: {all: {dir: "EXCLUSIVE/UPSILON_ABCONV", pattern: "upsilon3sphoto_ab_hiDiv_18x275_NEW.hepmc3.tree.root"}}
+  # SLIGHT text files, as exclusive rho: cleaned plain copies from the `unpack` step.
+  - slug: excl_omega_slight                # omega -> pi0 gamma
+    system: ep
+    energy: 18x275
+    cuts:
+      q2_0to1: {dir: "${evgen_unpacked}/EXCLUSIVE/OMEGA_ABCONV", pattern: "slight_18x275_Q2of0to1_omegaNeutralDecay_ab_hiDiv_[0-9][0-9].hepmc"}
+      q2_1to5: {dir: "${evgen_unpacked}/EXCLUSIVE/OMEGA_ABCONV", pattern: "slight_18x275_Q2of1to5_omegaNeutralDecay_ab_hiDiv_[0-9][0-9].hepmc"}
+  - slug: tcs_bh_tcsgen                    # cut = beam helicity; the files with vertices
+    system: ep
+    energy: 18x275
+    cuts:
+      hel_minus: {dir: "EXCLUSIVE/TCS_ABCONV/18x275/hel_minus", pattern: "tcs_bh_int_ab_hiDiv_18x275_hel_minus_[0-9].hepmc3.tree.root"}
+      hel_plus:  {dir: "EXCLUSIVE/TCS_ABCONV/18x275/hel_plus",  pattern: "tcs_bh_int_ab_hiDiv_18x275_hel_plus_[0-9].hepmc3.tree.root"}
+  - slug: uch_pi0_slight                   # u-channel pi0
+    system: ep
+    energy: 18x275
+    cuts: {q2_0to10: "EXCLUSIVE/UCHANNEL_PI0/18x275"}

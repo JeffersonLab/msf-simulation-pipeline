@@ -46,7 +46,14 @@ def load_config_for_energy(config_path, energy):
     return OmegaConf.merge(load_config(config_path), {"energy": energy})
 
 
-def load_config_for_card(config_path, energy=None, slug=None):
+# Card fields of a sample card (``samples.py``), bound into the config next to
+# ``${energy}`` and ``${slug}``: the collision system, the generator cut, the
+# beam energy of the background pools mixed into this sample and the suffix
+# of the detector compact file.
+SAMPLE_BINDINGS = ("system", "cut", "pool_energy", "geometry", "card_id")
+
+
+def load_config_for_card(config_path, energy=None, slug=None, card=None):
     """Load config with ``${energy}`` and ``${slug}`` bound.
 
     A campaign may run several datasets per beam energy (e.g. background-only
@@ -54,13 +61,47 @@ def load_config_for_card(config_path, energy=None, slug=None):
     ``${base_dir}/<stage>/${energy}/${slug}`` and every card keeps its own
     output directory while ``${energy}`` still selects the detector compact
     file.
+
+    A sample card (``card``) also binds ``${system}``, ``${cut}``,
+    ``${pool_energy}``, ``${geometry}`` and ``${card_id}``, for the layout
+    ``<stage>/${slug}/${system}_${energy}/${cut}``.
     """
     binding = {}
     if energy is not None:
         binding["energy"] = energy
     if slug is not None:
         binding["slug"] = slug
+    for key in SAMPLE_BINDINGS:
+        if card and card.get(key) is not None:
+            binding[key] = card[key]
     return OmegaConf.merge(load_config(config_path), binding)
+
+
+def card_options(card):
+    """Per-card options written by the card producer (``options:`` in the card).
+
+    They take precedence over ``datasets.<slug>`` and the stage block:
+    ``event_count`` (events or frames per job), ``jobs_in_file`` (jobs per
+    input file, one number per file), ``pool_offset_jobs``,
+    ``background_only_jobs``, and for npsim ``reject_pdgs_extra`` and
+    ``slurm_mem_per_cpu``.
+    """
+    return dict(card.get("options") or {})
+
+
+def card_geometry(card):
+    """Suffix of the detector compact file: ``<detector_config>_<geometry>.xml``.
+
+    The card's ``geometry`` when it has one (e.g. ``9x100_Au197``), else its
+    beam energy, else its slug (energy-less cards).
+    """
+    return card.get("geometry") or card.get("energy") or card["slug"]
+
+
+def card_job_name(card):
+    """SLURM job name and dataset label: the card id of a sample card, else
+    the beam energy, else the slug."""
+    return card.get("card_id") or card.get("energy") or card["slug"]
 
 
 # ---------------------------------------------------------------------------
@@ -68,21 +109,29 @@ def load_config_for_card(config_path, energy=None, slug=None):
 # ---------------------------------------------------------------------------
 
 # Field order for readable cards.
-_CARD_ORDER = ["dataset", "xrootd", "slug", "stage", "energy",
-               "pattern", "input_dir", "output", "metadata", "n_files", "files"]
+_CARD_ORDER = ["dataset", "xrootd", "card_id", "slug", "stage", "system", "energy", "cut",
+               "pool_energy", "geometry",
+               "pattern", "input_dir", "output", "options", "metadata", "n_files", "files"]
 
 
 def write_card(path, *, dataset, slug, stage, files,
                energy=None, pattern=None, input_dir=None, output=None,
-               xrootd=None, metadata=None):
+               xrootd=None, metadata=None, card_id=None, system=None, cut=None,
+               pool_energy=None, geometry=None, options=None):
     """Write one dataset card to *path* (creating parent dirs)."""
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     card = {
         "dataset": dataset,
         "xrootd": xrootd,
+        "card_id": card_id,
         "slug": slug,
-        "stage": stage,
+        "system": system,
         "energy": energy,
+        "cut": cut,
+        "pool_energy": pool_energy,
+        "geometry": geometry,
+        "stage": stage,
+        "options": options or None,
         "pattern": pattern,
         "input_dir": input_dir,
         "output": output,
@@ -147,9 +196,9 @@ def run_card_pipeline(stage, build_creator_fn, description="Generate jobs."):
     creators = []
     for card in cards:
         energy = card.get("energy")
-        cfg = load_config_for_card(args.config, energy=energy, slug=card.get("slug"))
+        cfg = load_config_for_card(args.config, energy=energy, slug=card.get("slug"), card=card)
         print("\n" + "=" * 60)
-        print(f"CARD: {card['slug']}  ({card.get('n_files', len(card.get('files', [])))} files)")
+        print(f"CARD: {card.get('card_id') or card['slug']}  ({card.get('n_files', len(card.get('files', [])))} files)")
         creators.append(build_creator_fn(cfg, card, args.config))
 
     write_top_master_scripts([c for c in creators if c is not None])
