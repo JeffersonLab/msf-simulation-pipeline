@@ -214,7 +214,7 @@ eicrecon_tfb2us:
 
 # CSV via eic2ai, the 2026-12 build.
 converter: "eic2ai"
-eic2ai_bin: "/w/eic-scshelf2104/users/romanov/meson-structure-work/simulation-pipeline-2026-12/eic2ai/build-eicdev-2026-12/eic2ai"
+eic2ai_bin: "/w/eic-scshelf2104/users/romanov/meson-structure-work/eic2ai-e7d538f/build/eic2ai"   # e7d538f: TOF Shared names, trk_hit_sim_time, DIRC/pfRICH renames (2026-12-14)
 eic2ai_args: ""
 slurm_tmp_disk: "40G"
 staging_headroom_gb: 5

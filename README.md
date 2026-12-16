@@ -151,7 +151,7 @@ npsim:
 | `21_create_npsim_saveall_jobs.py` | `npsim_saveall` | `*.hepmc3.tree.root` |
 | `22_create_npsim_background_jobs.py` | `npsim_background` | `*.bg.hepmc3.tree.root` |
 | `23_create_npsim_bgsource_jobs.py` | `npsim_bgsource` | cocktail JSON (no cards) |
-| `30_create_eicrecon_jobs.py` | `eicrecon` | `*.edm4hep.root` |
+| `30_create_eicrecon_jobs.py [block]` | `eicrecon` or the block named first (`eicrecon_tfb200ns`, ...) | `*.edm4hep.root` |
 | `40_csv_convert.py <stage>` | any `csv_*` block | `*.edm4hep.root` / `*.edm4eic.root` |
 | `50/51_create_*_analysis_jobs.py` | — (directory-based) | csv |
 
@@ -172,6 +172,68 @@ Stages 11, 13 and 20 can fan one input file out into `jobs_per_file` jobs of
 stage default per dataset. Stage 11 also advances every background source by a
 per-job `skip` (from `background_pool_events`) so jobs do not replay the same
 stretch of the cocktail files.
+
+### Many processes: the sample table
+
+A campaign with many physics processes lists them once, in a `samples:` table
+of its config; `python -m simulation_pipeline.samples` writes the cards for
+every stage from it. One card is one (slug, system, energy, cut):
+
+```yaml
+samples:
+  - slug: dis_nc_py8          # the process and its generator
+    system: ep                # collision system
+    energy: 9x130             # beam energy of the generator sample (selects the geometry)
+    cuts:                     # generator cut -> directory under evgen_dir
+      q2_1to10:   "DIS/pythia8.316-1.0/NC/noRad/ep/9x130/q2_1to10"
+      q2_10to100: "DIS/pythia8.316-1.0/NC/noRad/ep/9x130/q2_10to100"
+```
+
+The card binds `${slug}`, `${system}`, `${energy}`, `${cut}`, `${pool_energy}`
+and `${geometry}` into the config, so every stage writes to
+`<stage dir>/${slug}/${system}_${energy}/${cut}`. `pool_energy` is the beam
+energy of the background pools mixed into the sample (a 10x130 sample on 9x130
+pools); `geometry` is the suffix of the detector compact file (default the
+energy; `9x100_Au197` for a gold beam). `events` per (slug, system, energy) are
+divided evenly over its cuts.
+
+```bash
+python -m simulation_pipeline.samples list      -c cfg   # cards, jobs, events
+python -m simulation_pipeline.samples inventory -c cfg   # on the farm: count events of the input files
+python -m simulation_pipeline.samples cards npsim -c cfg # then tfb_*, eicrecon*, csv_* as each input appears
+```
+
+The inventory gives each card the files it needs and the jobs per file, so no
+job reads past the end of a file; a file without an event tree is reported and
+not used. `configs/config-sro-26-12.yaml` with
+`scripts/sro_2026_12_make_cards.sh` is the worked example.
+
+A sample key named after a stage block holds options for that stage's cards of
+the sample. npsim reads two:
+
+```yaml
+  - slug: dis_beagle
+    system: eAu
+    energy: 9x100
+    geometry: 9x100_Au197
+    npsim: {slurm_mem_per_cpu: "8G", reject_pdgs_extra: [2212]}
+```
+
+`reject_pdgs_extra` adds PDG codes to npsim's `--physics.rejectPDGs` (DD4hep's
+own list is read from the image). An intermediate particle on the list is not
+handed to Geant4 and its daughters are; final-state particles are not affected.
+
+Generator files can hold events that end a Geant4 job at the first one, and the
+job then writes no usable file. Two kinds were found in the official files:
+
+| defect | seen in | handling |
+|---|---|---|
+| NaN momenta | SLIGHT text files (exclusive rho 2.3-2.6 %, omega up to 1.9 % of events) | `python -m simulation_pipeline.samples clean-hepmc SRC DST` writes a plain-text copy without those events (the `unpack` step) |
+| "Stable particle with daughters": an intermediate proton whose daughters start at another time | BeAGLE eAu DIS, 0.11 % of events | `npsim: {reject_pdgs_extra: [2212]}` on the sample |
+
+`scripts/check_generator_events.py <job list> <prefix>` scans the exact event
+range of every npsim job (ROOT trees and HepMC3 text) for both and writes a
+summary per card; the job list has one line `card file skip events` per job.
 
 ### Two mixing paths
 

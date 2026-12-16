@@ -109,6 +109,7 @@ npsim:                                              # 20_create_npsim_jobs.py
   output:  "${base_dir}/dd4hep/${energy}"
   jobs_per_file: 2                                  # 2 x 500 events of each 1000-event file
   slurm_mem_per_cpu: "4G"                           # 2.5 GB RSS measured in 2026-11
+  particle_handler: "Geant4TVUserParticleHandler"   # the whole campaign uses this one; never change mid-campaign
 
 frame_energies: ["9x100", "9x130", "9x275"]
 
@@ -187,7 +188,7 @@ eicrecon:                                           # 30_create_eicrecon_jobs.py
 
 # CSV via eic2ai, built in this image from the pipeline's eic2ai submodule.
 converter: "eic2ai"
-eic2ai_bin: "/w/eic-scshelf2104/users/romanov/meson-structure-work/simulation-pipeline-2026-12/eic2ai/build-eicdev-2026-12/eic2ai"
+eic2ai_bin: "/w/eic-scshelf2104/users/romanov/meson-structure-work/eic2ai-e7d538f/build/eic2ai"   # e7d538f: TOF Shared names, trk_hit_sim_time, DIRC/pfRICH renames (2026-12-14)
 eic2ai_args: ""
 slurm_tmp_disk: "40G"
 staging_headroom_gb: 5
@@ -212,6 +213,7 @@ csv_signal:                                         # 40_csv_convert.py csv_sign
     - reco_particles
     - reco_dis
     - reco_ff_lambda
+    - reco_charged_lambda
     - lambda_acceptance
     - comb_candidates
     - acceptance_ppim
@@ -248,6 +250,7 @@ csv_tfb2us:                                         # 40_csv_convert.py csv_tfb2
     - reco_particles
     - reco_dis
     - reco_ff_lambda
+    - reco_charged_lambda
     - lambda_acceptance
     - comb_candidates
     - acceptance_ppim
