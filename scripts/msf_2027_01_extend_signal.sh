@@ -76,14 +76,17 @@ if [ "$REGION" != 0 ]; then
   if [ ! -s "$input" ]; then
     mkdir -p "$(dirname "$input")"
     run select "$RECO_IMAGE" "$BASE/sf-analysis/bin/select_events $ENERGY $REGION $group $source_dir $work/$stem.hepmc3.tree.root"
+    sed -n 's/^SELECTED \([0-9]*\) of .*/\1/p' "$work/select.log" > "$input.events"
     mv "$work/$stem.hepmc3.tree.root" "$input"
   fi
+  selected=$(cat "$input.events")
+  [ "$selected" -gt 500 ] || { echo "only $selected events in $input" >&2; exit 2; }
 fi
 channel_number=1; [ "$CHANNEL" = pi_n ] && channel_number=2
 for part in 0 1; do
   name=$stem.c000$part
   events=$EVENTS
-  [ "$REGION" != 0 ] && [ "$part" = 1 ] && [ "$EVENTS" = 500 ] && events=-1      # all remaining ones
+  [ "$REGION" != 0 ] && [ "$part" = 1 ] && [ "$EVENTS" = 500 ] && events=$((selected - 500))   # not -1: npsim then adds an empty event
   sim=$sim_dir/$name.edm4hep.root
   reco=$reco_dir/$name.edm4eic.root
   [ -s "$reco" ] && { echo "exists: $reco"; continue; }
@@ -97,6 +100,7 @@ for part in 0 1; do
   fi
   run eicrecon "$RECO_IMAGE" "eicrecon -Pdd4hep:xml_files=$compact -Ppodio:output_file=$work/$name.edm4eic.root \
     -Pjana:timeout=0 $sim"
+  grep -q "Final report: $events events processed" "$work/eicrecon.log" || { echo "$reco: not $events events" >&2; exit 4; }
   mv "$work/$name.edm4eic.root" "$reco"
   [ "$KEEP_GEANT4" = 1 ] || rm -f "$sim"
 done
