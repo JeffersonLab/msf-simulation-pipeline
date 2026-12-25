@@ -80,17 +80,17 @@ run() {
   local name=$1 image=$2 rc=0 t0=$SECONDS
   (cd "$work" && singularity exec --env TMPDIR="$work" -B "$BASE" -B "$work" "$image" bash -c \
     "set -e; if [ -f /opt/detector/epic-main/bin/thisepic.sh ]; then source /opt/detector/epic-main/bin/thisepic.sh; fi; exec $3") > "$work/$name.log" 2>&1 || rc=$?
-  # /farm_out has a quota of about 15 GB for all jobs: a step that succeeded leaves 5 kB, a failed one 200 kB.
+  # /farm_out has a quota of about 15 GB for all jobs: a step that succeeded leaves 1 kB, a failed one 20 kB.
   # A log that cannot be written must not stop the job.
   { echo "=== $name exit $rc, $((SECONDS - t0)) s"
-    local first=2000 last=3000; [ $rc = 0 ] || { first=50000; last=150000; }
+    local first=300 last=700; [ $rc = 0 ] || { first=4000; last=16000; }
     if [ "$(stat -c %s "$work/$name.log")" -le $((first + last)) ]; then cat "$work/$name.log"
     else head -c $first "$work/$name.log"; echo; echo "[log cut]"; grep -a "Final report" "$work/$name.log"; tail -c $last "$work/$name.log"; fi
   } 2>/dev/null || true
   return $rc
 }
 
-echo "$(date) $(hostname) $stem" || true
+echo "$(date) $(hostname) $stem, work folder $work" || true
 if [ "$REGION" != 0 ]; then
   [ "$CHANNEL" = k_lambda ] || { echo "regions exist for k_lambda only" >&2; exit 2; }
   source_dir=$BASE/afterburner/$CHANNEL/$ENERGY
