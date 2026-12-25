@@ -19,13 +19,18 @@
 # Groups: region 1 5x41 900, 9x100 and 9x130 750, 9x275 600; region 2 1500, 1125, 1125, 1000; region 3 9000 each.
 # Output in signal-10m, file number 20000 * REGION + group, about 1000 events: part 0 has 500, part 1 the others.
 #
-# KEEP_GEANT4=0 deletes the Geant4 file after its reconstruction. EVENTS and OUT are for tests.
+# All steps work on the node's local disk; finished files are copied to the output folder under a temporary name and
+# renamed. Without a writable local disk the work folder is in the output folder.
+# KEEP_GEANT4=0, KEEP_RECO=0: that file is not copied (the fixed seed reproduces it).
+# SKIM=1 adds the analysis table (sf-analysis/skim/<sample>/<channel>/<energy>/<file>.root) made from the local files.
+# EVENTS and OUT are for tests.
 #
 #SBATCH --account=eic
 #SBATCH --partition=production
 #SBATCH --time=03:30:00
 #SBATCH --cpus-per-task=1
 #SBATCH --mem-per-cpu=5G
+#SBATCH --gres=disk:6G
 #SBATCH --output=/farm_out/romanov/msf-2027-01/signal_ext/%x_%A_%a.log
 set -euo pipefail
 
@@ -36,6 +41,8 @@ REGION=${REGION:-0}
 if [ "$REGION" = 0 ]; then OUT=${OUT:-$BASE/signal-ext}; else OUT=${OUT:-$BASE/signal-10m}; fi
 EVENTS=${EVENTS:-500}
 KEEP_GEANT4=${KEEP_GEANT4:-1}
+KEEP_RECO=${KEEP_RECO:-1}
+SKIM=${SKIM:-0}
 : "${CHANNEL:?}" "${ENERGY:?}"
 
 group=$((SLURM_ARRAY_TASK_ID + ${FILE_OFFSET:-0}))
@@ -45,20 +52,33 @@ input=$BASE/afterburner/$CHANNEL/$ENERGY/$stem.hepmc3.tree.root
 sim_dir=$OUT/dd4hep/$CHANNEL/$ENERGY
 reco_dir=$OUT/reco/$CHANNEL/$ENERGY
 compact='$DETECTOR_PATH'/epic_craterlake_no_zdc_lyso_$ENERGY.xml
+skim=$BASE/sf-analysis/skim/$(basename "$OUT")/$CHANNEL/$ENERGY/$(printf '%05d' "$file").root
 mkdir -p "$sim_dir" "$reco_dir"
+[ "$SKIM" = 1 ] && [ -s "$skim" ] && { echo "exists: $skim"; exit 0; }
 [ "$REGION" != 0 ] || [ -s "$input" ] || { echo "no input $input" >&2; exit 2; }
 
-# Temporary files on the output file system, so that the final mv is a rename.
-work=$(mktemp -d "$reco_dir/.tmp.$stem.XXXXXX")
-trap 'rm -rf "$work"' EXIT
+# The quota of the local disk is the --gres=disk request; without a request nothing can be written there.
+local_disk=/scratch/slurm/${SLURM_JOB_ID:-none}
+if (echo test > "$local_disk/test") 2>/dev/null; then work=$(mktemp -d "$local_disk/work.XXXXXX")
+else work=$(mktemp -d "$reco_dir/.tmp.$stem.XXXXXX"); fi
+copying=
+trap 'rm -rf "$work"; [ -z "$copying" ] || rm -f "$copying"' EXIT
 trap 'exit 143' TERM INT HUP
 # Magnetic field maps and calibrations of the campaign: no download from 3,600 jobs.
 ln -s "$BASE"/reco/"$CHANNEL"/{calibrations,fieldmaps} "$work"/ 2>/dev/null || true
 
+# publish <file> <final name>: copy under a temporary name, then rename.
+publish() {
+  copying=$(dirname "$2")/.$(basename "$2").${SLURM_JOB_ID:-$$}
+  cp "$1" "$copying"
+  mv "$copying" "$2"
+  copying=
+}
+
 # run <name> <image> <command>: the log goes to a file; its beginning and end go to the Slurm log.
 run() {
   local name=$1 image=$2 rc=0 t0=$SECONDS
-  (cd "$work" && singularity exec -B "$BASE" "$image" bash -c \
+  (cd "$work" && singularity exec --env TMPDIR="$work" -B "$BASE" -B "$work" "$image" bash -c \
     "set -e; if [ -f /opt/detector/epic-main/bin/thisepic.sh ]; then source /opt/detector/epic-main/bin/thisepic.sh; fi; exec $3") > "$work/$name.log" 2>&1 || rc=$?
   # /farm_out has a quota of about 15 GB for all jobs: a step that succeeded leaves 5 kB, a failed one 200 kB.
   # A log that cannot be written must not stop the job.
@@ -79,31 +99,39 @@ if [ "$REGION" != 0 ]; then
     mkdir -p "$(dirname "$input")"
     run select "$RECO_IMAGE" "$BASE/sf-analysis/bin/select_events $ENERGY $REGION $group $source_dir $work/$stem.hepmc3.tree.root"
     sed -n 's/^SELECTED \([0-9]*\) of .*/\1/p' "$work/select.log" > "$input.events"
-    mv "$work/$stem.hepmc3.tree.root" "$input"
+    publish "$work/$stem.hepmc3.tree.root" "$input"
   fi
   selected=$(cat "$input.events")
   [ "$selected" -gt 500 ] || { echo "only $selected events in $input" >&2; exit 2; }
 fi
 channel_number=1; [ "$CHANNEL" = pi_n ] && channel_number=2
+skim_input=()
 for part in 0 1; do
   name=$stem.c000$part
   events=$EVENTS
   [ "$REGION" != 0 ] && [ "$part" = 1 ] && [ "$EVENTS" = 500 ] && events=$((selected - 500))   # not -1: npsim then adds an empty event
   sim=$sim_dir/$name.edm4hep.root
   reco=$reco_dir/$name.edm4eic.root
-  [ -s "$reco" ] && { echo "exists: $reco" || true; continue; }
+  [ -s "$reco" ] && { echo "exists: $reco" || true; skim_input+=("$reco"); continue; }
   if [ ! -s "$sim" ]; then
     # unique per channel, energy, file and part; below 2^31
     seed=$(( (channel_number * 1000 + $(cut -dx -f2 <<< "$ENERGY")) * 100000 + file * 2 + part ))
     run npsim "$SIM_IMAGE" "npsim --part.userParticleHandler=Geant4TVUserParticleHandler --compactFile=$compact \
       --runType run --hepmc3.useHepMC3 true --inputFiles $input --skipNEvents $((part * 500)) \
       --outputFile $work/$name.edm4hep.root --printLevel WARNING --numberOfEvents $events --random.seed $seed"
-    mv "$work/$name.edm4hep.root" "$sim"
+    if [ "$KEEP_GEANT4" = 1 ]; then publish "$work/$name.edm4hep.root" "$sim"; fi
+    sim=$work/$name.edm4hep.root
   fi
   run eicrecon "$RECO_IMAGE" "eicrecon -Pdd4hep:xml_files=$compact -Ppodio:output_file=$work/$name.edm4eic.root \
     -Pjana:timeout=0 $sim"
   grep -q "Final report: $events events processed" "$work/eicrecon.log" || { echo "$reco: not $events events" >&2; exit 4; }
-  mv "$work/$name.edm4eic.root" "$reco"
-  [ "$KEEP_GEANT4" = 1 ] || rm -f "$sim"
+  [ "$KEEP_RECO" = 0 ] || publish "$work/$name.edm4eic.root" "$reco"
+  skim_input+=("$work/$name.edm4eic.root")
+  rm -f "$work/$name.edm4hep.root"
 done
+if [ "$SKIM" = 1 ]; then
+  mkdir -p "$(dirname "$skim")"
+  run skim "$RECO_IMAGE" "$BASE/sf-analysis/bin/skim $CHANNEL $ENERGY $work/skim.root 1 ${skim_input[*]}"
+  publish "$work/skim.root" "$skim"
+fi
 echo "$(date) finished $stem" || true
