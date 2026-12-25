@@ -55,14 +55,16 @@ trap 'exit 143' TERM INT HUP
 # Magnetic field maps and calibrations of the campaign: no download from 3,600 jobs.
 ln -s "$BASE"/reco/"$CHANNEL"/{calibrations,fieldmaps} "$work"/ 2>/dev/null || true
 
-# run <name> <image> <command>: the log goes to a file; its first and last 200 kB go to the Slurm log.
+# run <name> <image> <command>: the log goes to a file; its beginning and end go to the Slurm log.
 run() {
   local name=$1 image=$2 rc=0 t0=$SECONDS
   (cd "$work" && singularity exec -B "$BASE" "$image" bash -c \
     "set -e; if [ -f /opt/detector/epic-main/bin/thisepic.sh ]; then source /opt/detector/epic-main/bin/thisepic.sh; fi; exec $3") > "$work/$name.log" 2>&1 || rc=$?
   echo "=== $name exit $rc, $((SECONDS - t0)) s"
-  if [ "$(stat -c %s "$work/$name.log")" -le 400000 ]; then cat "$work/$name.log"
-  else head -c 200000 "$work/$name.log"; echo "[log cut]"; tail -c 200000 "$work/$name.log"; fi
+  # Selected events: tens of thousands of jobs, so a step that succeeded keeps only 30 kB of its log.
+  local keep=200000; [ "$REGION" != 0 ] && [ $rc = 0 ] && keep=15000
+  if [ "$(stat -c %s "$work/$name.log")" -le $((2 * keep)) ]; then cat "$work/$name.log"
+  else head -c $keep "$work/$name.log"; echo; echo "[log cut]"; tail -c $keep "$work/$name.log"; fi
   return $rc
 }
 
