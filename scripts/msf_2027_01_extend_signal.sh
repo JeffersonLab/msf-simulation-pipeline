@@ -60,15 +60,17 @@ run() {
   local name=$1 image=$2 rc=0 t0=$SECONDS
   (cd "$work" && singularity exec -B "$BASE" "$image" bash -c \
     "set -e; if [ -f /opt/detector/epic-main/bin/thisepic.sh ]; then source /opt/detector/epic-main/bin/thisepic.sh; fi; exec $3") > "$work/$name.log" 2>&1 || rc=$?
-  echo "=== $name exit $rc, $((SECONDS - t0)) s"
-  # Selected events: tens of thousands of jobs, so a step that succeeded keeps only 30 kB of its log.
-  local keep=200000; [ "$REGION" != 0 ] && [ $rc = 0 ] && keep=15000
-  if [ "$(stat -c %s "$work/$name.log")" -le $((2 * keep)) ]; then cat "$work/$name.log"
-  else head -c $keep "$work/$name.log"; echo; echo "[log cut]"; tail -c $keep "$work/$name.log"; fi
+  # /farm_out has a quota of about 15 GB for all jobs: a step that succeeded leaves 5 kB, a failed one 200 kB.
+  # A log that cannot be written must not stop the job.
+  { echo "=== $name exit $rc, $((SECONDS - t0)) s"
+    local first=2000 last=3000; [ $rc = 0 ] || { first=50000; last=150000; }
+    if [ "$(stat -c %s "$work/$name.log")" -le $((first + last)) ]; then cat "$work/$name.log"
+    else head -c $first "$work/$name.log"; echo; echo "[log cut]"; grep -a "Final report" "$work/$name.log"; tail -c $last "$work/$name.log"; fi
+  } 2>/dev/null || true
   return $rc
 }
 
-echo "$(date) $(hostname) $stem"
+echo "$(date) $(hostname) $stem" || true
 if [ "$REGION" != 0 ]; then
   [ "$CHANNEL" = k_lambda ] || { echo "regions exist for k_lambda only" >&2; exit 2; }
   source_dir=$BASE/afterburner/$CHANNEL/$ENERGY
@@ -89,7 +91,7 @@ for part in 0 1; do
   [ "$REGION" != 0 ] && [ "$part" = 1 ] && [ "$EVENTS" = 500 ] && events=$((selected - 500))   # not -1: npsim then adds an empty event
   sim=$sim_dir/$name.edm4hep.root
   reco=$reco_dir/$name.edm4eic.root
-  [ -s "$reco" ] && { echo "exists: $reco"; continue; }
+  [ -s "$reco" ] && { echo "exists: $reco" || true; continue; }
   if [ ! -s "$sim" ]; then
     # unique per channel, energy, file and part; below 2^31
     seed=$(( (channel_number * 1000 + $(cut -dx -f2 <<< "$ENERGY")) * 100000 + file * 2 + part ))
@@ -104,4 +106,4 @@ for part in 0 1; do
   mv "$work/$name.edm4eic.root" "$reco"
   [ "$KEEP_GEANT4" = 1 ] || rm -f "$sim"
 done
-echo "$(date) finished $stem"
+echo "$(date) finished $stem" || true
