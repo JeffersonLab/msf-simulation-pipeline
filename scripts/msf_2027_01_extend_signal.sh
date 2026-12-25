@@ -10,6 +10,15 @@
 #   signal-ext/reco/<channel>/<energy>/...edm4eic.root
 # Same images, geometry and options as the campaign (configs/config-msf-27-01.yaml), plus a fixed Geant4 seed
 # per output file. An output has its final name only when complete; a rerun skips the finished ones.
+#
+# The 10M step (K-Lambda, source files 1001-10000) simulates selected events, one region of the phase space after
+# another: REGION=1 measured region with x_L > 0.7, 2 with 0.5 < x_L < 0.7, 3 the rest. Definition, group sizes and
+# file numbers: meson-structure analysis/structure-functions/strata.hxx. The array index is then the group:
+#   sbatch --array=1-750 --job-name=sel1_k_lambda_9x130 \
+#          --export=ALL,CHANNEL=k_lambda,ENERGY=9x130,REGION=1 scripts/msf_2027_01_extend_signal.sh
+# Groups: region 1 5x41 900, 9x100 and 9x130 750, 9x275 600; region 2 1500, 1125, 1125, 1000; region 3 9000 each.
+# Output in signal-10m, file number 20000 * REGION + group, about 1000 events: part 0 has 500, part 1 the others.
+#
 # KEEP_GEANT4=0 deletes the Geant4 file after its reconstruction. EVENTS and OUT are for tests.
 #
 #SBATCH --account=eic
@@ -23,19 +32,21 @@ set -euo pipefail
 BASE=/work/eic3/users/romanov/meson-structure-2027-01
 SIM_IMAGE=/work/eic3/users/romanov/eicdev-eic-full-2026-12.sif
 RECO_IMAGE=/work/eic3/users/romanov/eicdev-eic-full-2027-01.sif
-OUT=${OUT:-$BASE/signal-ext}
+REGION=${REGION:-0}
+if [ "$REGION" = 0 ]; then OUT=${OUT:-$BASE/signal-ext}; else OUT=${OUT:-$BASE/signal-10m}; fi
 EVENTS=${EVENTS:-500}
 KEEP_GEANT4=${KEEP_GEANT4:-1}
 : "${CHANNEL:?}" "${ENERGY:?}"
 
-file=$((SLURM_ARRAY_TASK_ID + ${FILE_OFFSET:-0}))
+group=$((SLURM_ARRAY_TASK_ID + ${FILE_OFFSET:-0}))
+file=$((REGION * 20000 + group))
 stem=$(printf 'msf_%s_%s_1000evt_%05d' "$CHANNEL" "$ENERGY" "$file")
 input=$BASE/afterburner/$CHANNEL/$ENERGY/$stem.hepmc3.tree.root
 sim_dir=$OUT/dd4hep/$CHANNEL/$ENERGY
 reco_dir=$OUT/reco/$CHANNEL/$ENERGY
 compact='$DETECTOR_PATH'/epic_craterlake_no_zdc_lyso_$ENERGY.xml
 mkdir -p "$sim_dir" "$reco_dir"
-[ -s "$input" ] || { echo "no input $input" >&2; exit 2; }
+[ "$REGION" != 0 ] || [ -s "$input" ] || { echo "no input $input" >&2; exit 2; }
 
 # Temporary files on the output file system, so that the final mv is a rename.
 work=$(mktemp -d "$reco_dir/.tmp.$stem.XXXXXX")
@@ -56,9 +67,21 @@ run() {
 }
 
 echo "$(date) $(hostname) $stem"
+if [ "$REGION" != 0 ]; then
+  [ "$CHANNEL" = k_lambda ] || { echo "regions exist for k_lambda only" >&2; exit 2; }
+  source_dir=$BASE/afterburner/$CHANNEL/$ENERGY
+  input=$OUT/afterburner/$CHANNEL/$ENERGY/$stem.hepmc3.tree.root
+  if [ ! -s "$input" ]; then
+    mkdir -p "$(dirname "$input")"
+    run select "$RECO_IMAGE" "$BASE/sf-analysis/bin/select_events $ENERGY $REGION $group $source_dir $work/$stem.hepmc3.tree.root"
+    mv "$work/$stem.hepmc3.tree.root" "$input"
+  fi
+fi
 channel_number=1; [ "$CHANNEL" = pi_n ] && channel_number=2
 for part in 0 1; do
   name=$stem.c000$part
+  events=$EVENTS
+  [ "$REGION" != 0 ] && [ "$part" = 1 ] && [ "$EVENTS" = 500 ] && events=-1      # all remaining ones
   sim=$sim_dir/$name.edm4hep.root
   reco=$reco_dir/$name.edm4eic.root
   [ -s "$reco" ] && { echo "exists: $reco"; continue; }
@@ -67,7 +90,7 @@ for part in 0 1; do
     seed=$(( (channel_number * 1000 + $(cut -dx -f2 <<< "$ENERGY")) * 100000 + file * 2 + part ))
     run npsim "$SIM_IMAGE" "npsim --part.userParticleHandler=Geant4TVUserParticleHandler --compactFile=$compact \
       --runType run --hepmc3.useHepMC3 true --inputFiles $input --skipNEvents $((part * 500)) \
-      --outputFile $work/$name.edm4hep.root --printLevel WARNING --numberOfEvents $EVENTS --random.seed $seed"
+      --outputFile $work/$name.edm4hep.root --printLevel WARNING --numberOfEvents $events --random.seed $seed"
     mv "$work/$name.edm4hep.root" "$sim"
   fi
   run eicrecon "$RECO_IMAGE" "eicrecon -Pdd4hep:xml_files=$compact -Ppodio:output_file=$work/$name.edm4eic.root \
