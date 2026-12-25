@@ -24,7 +24,7 @@
 # KEEP_GEANT4=0, KEEP_RECO=0: that file is not copied (the fixed seed reproduces it).
 # SKIM=1 adds the analysis table (sf-analysis/skim/<sample>/<channel>/<energy>/<file>.root) made from the local files.
 # PARTICLE_HANDLER decides which simulated particles are stored. Default since 2026-12-25: the EIC handler, which drops forward and backward
-# secondaries below 100 MeV without a tracker hit. The campaign's first 100,000 events, K-Lambda files 101-1000 and regions 1 and 2 were made with
+# secondaries below 100 MeV without a tracker hit. The campaign's first 100,000 events and the K-Lambda regions 1 and 2 were made with
 # PARTICLE_HANDLER=Geant4TVUserParticleHandler.
 # EVENTS and OUT are for tests.
 #
