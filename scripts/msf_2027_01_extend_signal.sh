@@ -23,6 +23,9 @@
 # renamed. Without a writable local disk the work folder is in the output folder.
 # KEEP_GEANT4=0, KEEP_RECO=0: that file is not copied (the fixed seed reproduces it).
 # SKIM=1 adds the analysis table (sf-analysis/skim/<sample>/<channel>/<energy>/<file>.root) made from the local files.
+# PARTICLE_HANDLER decides which simulated particles are stored. Default since 2026-12-25: the EIC handler, which drops forward and backward
+# secondaries below 100 MeV without a tracker hit. The campaign's first 100,000 events, K-Lambda files 101-1000 and regions 1 and 2 were made with
+# PARTICLE_HANDLER=Geant4TVUserParticleHandler.
 # EVENTS and OUT are for tests.
 #
 #SBATCH --account=eic
@@ -43,6 +46,7 @@ EVENTS=${EVENTS:-500}
 KEEP_GEANT4=${KEEP_GEANT4:-1}
 KEEP_RECO=${KEEP_RECO:-1}
 SKIM=${SKIM:-0}
+PARTICLE_HANDLER=${PARTICLE_HANDLER:-Geant4TVEicParticleHandler}
 : "${CHANNEL:?}" "${ENERGY:?}"
 
 group=$((SLURM_ARRAY_TASK_ID + ${FILE_OFFSET:-0}))
@@ -90,7 +94,7 @@ run() {
   return $rc
 }
 
-echo "$(date) $(hostname) $stem, work folder $work" || true
+echo "$(date) $(hostname) $stem, $PARTICLE_HANDLER, work folder $work" || true
 if [ "$REGION" != 0 ]; then
   [ "$CHANNEL" = k_lambda ] || { echo "regions exist for k_lambda only" >&2; exit 2; }
   source_dir=$BASE/afterburner/$CHANNEL/$ENERGY
@@ -116,7 +120,7 @@ for part in 0 1; do
   if [ ! -s "$sim" ]; then
     # unique per channel, energy, file and part; below 2^31
     seed=$(( (channel_number * 1000 + $(cut -dx -f2 <<< "$ENERGY")) * 100000 + file * 2 + part ))
-    run npsim "$SIM_IMAGE" "npsim --part.userParticleHandler=Geant4TVUserParticleHandler --compactFile=$compact \
+    run npsim "$SIM_IMAGE" "npsim --part.userParticleHandler=$PARTICLE_HANDLER --compactFile=$compact \
       --runType run --hepmc3.useHepMC3 true --inputFiles $input --skipNEvents $((part * 500)) \
       --outputFile $work/$name.edm4hep.root --printLevel WARNING --numberOfEvents $events --random.seed $seed"
     if [ "$KEEP_GEANT4" = 1 ]; then publish "$work/$name.edm4hep.root" "$sim"; fi
