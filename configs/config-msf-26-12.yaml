@@ -185,6 +185,10 @@ eicrecon:                                           # 30_create_eicrecon_jobs.py
   pattern: "*.edm4hep.root"
   output:  "${base_dir}/reco/${energy}"             # overridden per card
   slurm_mem_per_cpu: "5G"                           # 2026-11: 3.1 GB RSS signal; frames take datasets.<slug> above
+  # The off-momentum tracker has a matrix only for 130 GeV; without this flag EICrecon 1.44 throws at
+  # 41/100/275 GeV and drops ReconstructedChargedLambdas (rerun of 5x41, 9x100, 9x275 on 2026-12-21).
+  flags:
+    - "-PFOFFMTRK:ForwardOffMRecParticles:requireMatchingMatrix=false"
 
 # CSV via eic2ai, built in this image from the pipeline's eic2ai submodule.
 converter: "eic2ai"
