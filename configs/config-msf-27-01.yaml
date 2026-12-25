@@ -1,0 +1,255 @@
+# Meson Structure campaign — January 2027 — image eicdev/eic-full:2027-01
+#
+# Self-contained: this one file is the full record of what runs where.
+#
+# Two channels, each at six beam energies. The channel is the card slug and a directory level:
+#   k_lambda   e p -> e' Lambda X  (Sullivan process on the kaon)
+#   pi_n       e p -> e' n X       (Sullivan process on the pion)
+#
+# Generator: EIC_mesonsf_generator v2.0.0 (A. Singh, 2026-12-23), 10M events per channel and energy,
+#   Q2 2-500 GeV2, x 1e-4 - 1. X is one documentation entry (PDG 0, status 3): it is not transported, so
+#   the detector sees e' and the baryon only. Every event carries its cross-section weight in nb
+#   (HepMC weight -> EventHeader.weight): the 10M weights add up to Run.integrated_xsection_sullivan;
+#   for the simulated 100,000 events multiply by 100.
+#
+# Software: image eic-full:2026-12 (epic 26.12.0, afterburner with PR #42, TimeframeBuilder branch
+#   fixed-time-offset-bunch-pattern) for the generator, Geant4 and frame stages; eic-full:2027-01 = the
+#   same image with EICrecon main 6390e149b + the branch omd-polynomial-transfer (off-momentum detector
+#   maps for the 41, 100, 130 and 275 GeV proton beams) for EICrecon.
+#
+# Geometry: epic_craterlake_no_zdc_lyso_<beams>.xml — the full detector
+# without the ZDC LYSO crystal calorimeter — in simulation and reconstruction.
+#
+#   split + afterburner  all 10M events per channel and energy, 1000 per file
+#                        (scripts/msf_2027_01_split_afterburn.sh)  -> eg-hepmc/, afterburner/<channel>/<E>
+#   everything below     the first 100,000 events (files 1-100)
+#   npsim                signal alone through Geant4                -> dd4hep/<channel>/<E>
+#   tfb_200ns            20-crossing frames, signal in crossing 1   -> dd4hep-tfb200ns/<channel>/<E>
+#   tfb_2us              2 us frames, signal on a random crossing   -> dd4hep-tfb2us/<channel>/<E>
+#   eicrecon, csv_*      on the signal and on both frame flavours
+# 5x41 has the signal only (user, 2026-12-24): its cocktail inputs do not exist.
+#
+# Driver: scripts/msf_2027_01_chain.py (cards, job rendering, submission).
+
+base_dir: "/work/eic3/users/romanov/meson-structure-2027-01"
+pools_2026_12: "/work/eic3/users/romanov/meson-structure-2026-12/pools"   # 9xN pools, same epic version
+pools_sro_26_12: "/work/eic3/users/romanov/sro-2026-12/pools"             # 18x275 pools, same epic version
+
+container: "/work/eic3/users/romanov/eicdev-eic-full-2026-12.sif"
+container_reco: "/work/eic3/users/romanov/eicdev-eic-full-2027-01.sif"    # stage 30 (eicrecon.container)
+bind_dirs:
+  - "${base_dir}"
+  - "${pools_2026_12}"
+  - "${pools_sro_26_12}"
+  - "/scratch"                                        # node-local staging of the csv stages
+
+# $DETECTOR_PATH/<detector_config>_<beams>.xml for npsim and eicrecon
+detector_config: "epic_craterlake_no_zdc_lyso"
+
+strip_xrootd_prefix: true
+background_input_prefix_replace: ["/volatile/eic/EPIC/EVGEN", "/cache/eic/EPIC/EVGEN"]
+
+channels: ["k_lambda", "pi_n"]
+energies: ["5x41", "9x100", "10x100", "9x130", "9x275", "18x275"]
+frame_energies: ["9x100", "10x100", "9x130", "9x275", "18x275"]
+
+# Events per job: npsim takes 500 events per job; the frame stages make 500
+# frames per job (one signal file -> one job).
+event_count: 500
+max_files_per_dataset: 0                              # no cap; the driver passes --max-files 100 to npsim (100,000 events)
+
+farm_out_dir: "/farm_out/romanov"                     # SLURM stdout/stderr base (admin requirement: never /work)
+slurm_mem_per_cpu: "2G"                               # the farm's provisioning; more bills extra CPUs
+slurm_array_throttle: 0                               # as in 2026-12; the csv stages set their own below
+npsim_print_level: "WARNING"
+slurm_log_max_mb: 10
+farm_out_budget_gb: 20
+
+datasets_dir: "${base_dir}/datasets"
+slurm_files_per_job: 1
+
+# ---- background (stage 13) -----------------------------------------------------
+# Pools are reused; none is simulated here. 10x100 takes the 9x100 pools and recipe (the convention of
+# SRO 26-12). 9xN: 10 GeV x N gold-coating 10 um + hadron-gas recipes. 18x275: the vacuum + hadron-gas
+# recipe, the only one that exists at 18 GeV.
+background_configs:
+  "9x100": &recipe_100 "synrad_egasbrems_egascoulomb_egastouschek_hgas_10GeVx100GeV_GoldCoating_10um_10000Ahr_machineruntime_50s.json"
+  "10x100": *recipe_100
+  "9x130": "synrad_egasbrems_egascoulomb_egastouschek_hgas_10GeVx130GeV_GoldCoating_10um_10000Ahr_machineruntime_50s.json"
+  "9x275": "synrad_egasbrems_egascoulomb_egastouschek_hgas_10GeVx275GeV_GoldCoating_10um_10000Ahr_machineruntime_50s.json"
+  "18x275": "synrad_egasbrems_egascoulomb_egastouschek_hgas_18GeVx275GeV_vacuum_10000Ahr_machineruntime_50s.json"
+
+pool_dirs:
+  "9x100": "${pools_2026_12}/9x100"
+  "10x100": "${pools_2026_12}/9x100"
+  "9x130": "${pools_2026_12}/9x130"
+  "9x275": "${pools_2026_12}/9x275"
+  "18x275": "${pools_sro_26_12}/18x275"
+
+# Names of the sources = pool directory names (stage 13 reads them from here).
+npsim_bgsource:
+  output: "${pool_dirs.${energy}}"
+  sources:
+    2000: {name: synrad}
+    3000: {name: egas}
+    4000: {name: coulomb}
+    5000: {name: touschek}
+    6000: {name: pgas}
+
+# Fill pattern of the electron ring: 1260 crossings per revolution, the last 100 empty (abort gap).
+# 9-10 GeV electrons: every crossing outside the gap filled (1160 bunches); 18 GeV: every fourth one
+# (290 bunches). global_phase 0.5 = collisions at the centre of the crossing period.
+bunch_patterns:
+  "9x100": &bunch_pattern_10gev {crossings_per_rev: 1260, abort_gap: 100, filled_crossings: 1, global_phase: 0.5}
+  "10x100": *bunch_pattern_10gev
+  "9x130": *bunch_pattern_10gev
+  "9x275": *bunch_pattern_10gev
+  "18x275": {crossings_per_rev: 1260, abort_gap: 100, filled_crossings: 4, global_phase: 0.5}
+
+# Per dataset (card slug = <channel> or <channel>_<frame flavour>). `pool_offset_jobs` starts each one on
+# its own stretch of the pools (the pools wrap around). Memory is that of eicrecon.
+datasets:
+  k_lambda:          {slurm_mem_per_cpu: "5G"}
+  pi_n:              {slurm_mem_per_cpu: "5G"}
+  k_lambda_tfb200ns: {pool_offset_jobs: 0,   slurm_mem_per_cpu: "8G"}
+  pi_n_tfb200ns:     {pool_offset_jobs: 200, slurm_mem_per_cpu: "8G"}
+  k_lambda_tfb2us:   {pool_offset_jobs: 400, slurm_mem_per_cpu: "12G"}
+  pi_n_tfb2us:       {pool_offset_jobs: 600, slurm_mem_per_cpu: "12G"}
+
+# Added to the offsets above: 9x100 and 10x100 read the same pools, 10x100 starts after the 800 jobs of 9x100.
+pool_offset_of_energy: {"9x100": 0, "10x100": 800, "9x130": 0, "9x275": 0, "18x275": 0}
+
+# ---- stages ------------------------------------------------------------------
+# input/output below are templates; the driver passes --input-dir and --output-dir per channel.
+
+npsim:                                              # 20_create_npsim_jobs.py
+  input:   "${base_dir}/afterburner/${slug}/${energy}"
+  pattern: "*_00[01][0-9][0-9].hepmc3.tree.root"    # files 00001-00199; the driver keeps the first 100
+  output:  "${base_dir}/dd4hep/${slug}/${energy}"
+  jobs_per_file: 2                                  # 2 x 500 events of each 1000-event file
+  slurm_mem_per_cpu: "4G"
+  particle_handler: "Geant4TVUserParticleHandler"   # the handler of the reused pools; never change mid-campaign
+
+tfb_200ns:                                          # 13_create_timeframe_builder_jobs.py tfb_200ns
+  input:   "${base_dir}/dd4hep"
+  pattern: "*.edm4hep.root"
+  output:  "${base_dir}/dd4hep-tfb200ns/${slug}/${energy}"
+  pools:   "${pool_dirs.${energy}}"
+  pool_offset_jobs: "${pool_offset_of_energy.${energy}}"
+  # A window on the crossing grid, as an event finder with the machine clock would cut it. 20 crossings
+  # (203 ns) keep the far-forward signal; signal in crossing 1: (1 + 0.5) x 10.152 = 15.228 ns.
+  frame_crossings: 20
+  signal_crossing: 1
+  frames_per_job: 500
+  jobs_per_file: 1
+  bunch_crossing: true
+  background_use_bunch_crossing: false              # beam-attached sources: attach_to_beam only
+  bunch_crossing_period_ns: 10.152
+  bunch_pattern: "${bunch_patterns.${energy}}"
+  attach_to_beam: true
+  tfb_binary: "timeframe_builder"
+  slurm_mem_per_cpu: "3G"
+
+tfb_2us:                                            # 13_create_timeframe_builder_jobs.py tfb_2us
+  input:   "${base_dir}/dd4hep"
+  pattern: "*.edm4hep.root"
+  output:  "${base_dir}/dd4hep-tfb2us/${slug}/${energy}"
+  pools:   "${pool_dirs.${energy}}"
+  pool_offset_jobs: "${pool_offset_of_energy.${energy}}"
+  frame_ns: 2000                                    # the SVT integration window, 197 crossings
+  signal_crossing: null                             # a random filled crossing
+  frames_per_job: 500
+  jobs_per_file: 1
+  bunch_crossing: true
+  background_use_bunch_crossing: false
+  bunch_crossing_period_ns: 10.152
+  bunch_pattern: "${bunch_patterns.${energy}}"
+  attach_to_beam: true
+  tfb_binary: "timeframe_builder"
+  slurm_mem_per_cpu: "3G"
+
+# ---- reconstruction and CSV ---------------------------------------------------
+eicrecon:                                           # 30_create_eicrecon_jobs.py
+  container: "${container_reco}"
+  pattern: "*.edm4hep.root"
+  output:  "${base_dir}/reco"                       # overridden per card
+  slurm_mem_per_cpu: "5G"                           # frames take datasets.<slug> above
+  # Some frames exceed JANA's 180 s worker timeout in an ONNX algorithm; without the limit they finish.
+  flags: ["-Pjana:timeout=0"]
+
+# CSV via eic2ai, built in the 2026-12 image: e7d538f + the column event_index.event_weight (the weight of the
+# generated event; EventHeader.weight is 0 in the frames).
+converter: "eic2ai"
+eic2ai_bin: "${base_dir}/code/eic2ai-event-weight/eic2ai"
+eic2ai_args: ""
+slurm_tmp_disk: "40G"
+staging_headroom_gb: 5
+
+# One block per channel and flavour: pi_n has no Lambda, so it goes without the Lambda roles.
+# 2 us frames go without mc_particles (37M rows per 500-frame file).
+csv_signal_k_lambda:
+  input:   "${base_dir}/reco/k_lambda/${energy}"
+  pattern: "*.edm4eic.root"
+  paired:
+    dir:    "${base_dir}/dd4hep/k_lambda/${energy}"
+    suffix: ".edm4hep.root"
+  output:  "${base_dir}/csv-reco/k_lambda/${energy}"
+  slurm_mem_per_cpu: "3G"
+  slurm_array_throttle: 16
+  roles: [event_index, mc_particles, mc_dis, mcpart_lambda, trk_hits, cal_hits, calo_clusters, reco_particles, reco_dis, reco_ff_lambda, reco_charged_lambda, lambda_acceptance, comb_candidates, acceptance_ppim, acceptance_npi0, combinatorics_ppim]
+
+csv_tfb200ns_k_lambda:
+  input:   "${base_dir}/reco-tfb200ns/k_lambda/${energy}"
+  pattern: "*.edm4eic.root"
+  paired:
+    dir:    "${base_dir}/dd4hep-tfb200ns/k_lambda/${energy}"
+    suffix: ".edm4hep.root"
+  output:  "${base_dir}/csv-tfb200ns/k_lambda/${energy}"
+  slurm_mem_per_cpu: "3G"
+  slurm_array_throttle: 16
+  roles: [event_index, mc_particles, mc_dis, mcpart_lambda, trk_hits, cal_hits, calo_clusters, reco_particles, reco_dis, reco_ff_lambda, reco_charged_lambda, lambda_acceptance, comb_candidates, acceptance_ppim, acceptance_npi0, combinatorics_ppim]
+
+csv_tfb2us_k_lambda:
+  input:   "${base_dir}/reco-tfb2us/k_lambda/${energy}"
+  pattern: "*.edm4eic.root"
+  paired:
+    dir:    "${base_dir}/dd4hep-tfb2us/k_lambda/${energy}"
+    suffix: ".edm4hep.root"
+  output:  "${base_dir}/csv-tfb2us/k_lambda/${energy}"
+  slurm_mem_per_cpu: "3G"
+  slurm_array_throttle: 16
+  roles: [event_index, mc_dis, mcpart_lambda, trk_hits, cal_hits, calo_clusters, reco_particles, reco_dis, reco_ff_lambda, reco_charged_lambda, lambda_acceptance, comb_candidates, acceptance_ppim, acceptance_npi0, combinatorics_ppim]
+
+csv_signal_pi_n:
+  input:   "${base_dir}/reco/pi_n/${energy}"
+  pattern: "*.edm4eic.root"
+  paired:
+    dir:    "${base_dir}/dd4hep/pi_n/${energy}"
+    suffix: ".edm4hep.root"
+  output:  "${base_dir}/csv-reco/pi_n/${energy}"
+  slurm_mem_per_cpu: "3G"
+  slurm_array_throttle: 16
+  roles: [event_index, mc_particles, mc_dis, trk_hits, cal_hits, calo_clusters, reco_particles, reco_dis]
+
+csv_tfb200ns_pi_n:
+  input:   "${base_dir}/reco-tfb200ns/pi_n/${energy}"
+  pattern: "*.edm4eic.root"
+  paired:
+    dir:    "${base_dir}/dd4hep-tfb200ns/pi_n/${energy}"
+    suffix: ".edm4hep.root"
+  output:  "${base_dir}/csv-tfb200ns/pi_n/${energy}"
+  slurm_mem_per_cpu: "3G"
+  slurm_array_throttle: 16
+  roles: [event_index, mc_particles, mc_dis, trk_hits, cal_hits, calo_clusters, reco_particles, reco_dis]
+
+csv_tfb2us_pi_n:
+  input:   "${base_dir}/reco-tfb2us/pi_n/${energy}"
+  pattern: "*.edm4eic.root"
+  paired:
+    dir:    "${base_dir}/dd4hep-tfb2us/pi_n/${energy}"
+    suffix: ".edm4hep.root"
+  output:  "${base_dir}/csv-tfb2us/pi_n/${energy}"
+  slurm_mem_per_cpu: "3G"
+  slurm_array_throttle: 16
+  roles: [event_index, mc_dis, trk_hits, cal_hits, calo_clusters, reco_particles, reco_dis]
+

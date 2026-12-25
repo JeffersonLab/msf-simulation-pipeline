@@ -66,7 +66,7 @@ def build(config, card, config_path):
         output_dir=output_dir,
         bind_dirs=config.bind_dirs,
         events=config.event_count,
-        container=config['container'],
+        container=config[STAGE].get("container", config['container']),
         beam_config=card_geometry(card),
         job_name=card_job_name(card),
         # memory: datasets.<slug>.slurm_mem_per_cpu, else the stage block, else
